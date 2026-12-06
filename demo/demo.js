@@ -4,9 +4,13 @@ import {
   fitRect, toNorm, normBox, boxToRect, cropForInset, effectiveZoom, placeInsets, connector, InsetManager,
 } from '../packages/vision/src/index.js';
 import {
-  DetectionTracker, categoryOf, estimateDistance, calibrateFov, formatDistance, smoothDistance, REAL_SIZES,
+  DetectionTracker, categoryOf, estimateDistance, personDistance, calibrateFov, formatDistance, smoothDistance, REAL_SIZES,
   DEFAULT_FOV_DEG, createMediaPipeObjectDetector, createSyntheticDetector,
 } from '../packages/detect/src/index.js';
+import {
+  headPoseFromMatrix, faceMeasures, expressionCues, facingFrom, smoothMeasures, FACING_TEXT,
+  postureFromBox, matchFaces, createMediaPipeFaceDetector, createSyntheticFaceDetector,
+} from '../packages/people/src/index.js';
 import { buildSceneFrame, validateSceneFrame, boxToArray } from '../packages/scene-format/src/index.js';
 
 const $ = (id) => document.getElementById(id);
@@ -32,6 +36,7 @@ const state = {
   detector: null, detecting: false, lastDet: 0, detGap: 150, detMs: 0,
   objTracker: new DetectionTracker({ prefix: 'object', ignore: ['person'] }),
   personTracker: new DetectionTracker({ prefix: 'person', include: ['person'] }),
+  faceDetector: null, facesOn: false, cueSmooth: new Map(),
   entities: [],         // tracked objects and people with distance
   dist: new Map(),      // smoothed distance per id
   fov: DEFAULT_FOV_DEG,
@@ -58,7 +63,7 @@ const sampler = document.createElement('canvas');
 sampler.width = 32; sampler.height = 18;
 const sctx = sampler.getContext('2d', { willReadFrequently: true });
 
-const setStatus = (t) => { statusEl.textContent = `${t} (build 2)`; };
+const setStatus = (t) => { statusEl.textContent = `${t} (build 3)`; };
 
 /* ---------- sizing ---------- */
 function resize() {
@@ -154,7 +159,10 @@ $('clear').addEventListener('click', () => { state.insets.clear(); updateSide();
 async function startDetecting(synthetic) {
   if (!hasPicture()) { setStatus('Start the camera or load a video first'); return; }
   try {
-    if (state.detector && state.detector.name !== (synthetic ? 'synthetic' : 'mediapipe-objects')) { state.detector.close?.(); state.detector = null; }
+    if (state.detector && state.detector.name !== (synthetic ? 'synthetic' : 'mediapipe-objects')) {
+      state.detector.close?.(); state.detector = null;
+      state.faceDetector?.close?.(); state.faceDetector = null; state.facesOn = false; $('faceOn').checked = false;
+    }
     if (!state.detector) {
       setStatus(synthetic ? 'Starting demo detections…' : 'Loading object model (about 4.5 MB, first time only)…');
       state.detector = synthetic ? createSyntheticDetector() : createMediaPipeObjectDetector();
@@ -185,7 +193,9 @@ $('demo').addEventListener('click', () => {
 if (new URLSearchParams(location.search).has('synthetic')) window.__horusAutoSynthetic = true;
 
 function withDistance(e) {
-  const est = estimateDistance({ label: e.label, box: e.box, vw: video.videoWidth, vh: video.videoHeight, fovDeg: state.fov });
+  const args = { vw: video.videoWidth, vh: video.videoHeight, fovDeg: state.fov };
+  let est = estimateDistance({ label: e.label, box: e.box, ...args });
+  if (e.face) est = personDistance(est, estimateDistance({ label: 'face', box: e.face, ...args }));
   if (est) {
     const sm = smoothDistance(state.dist.get(e.id), est.distance_m);
     state.dist.set(e.id, sm);
@@ -201,12 +211,49 @@ function runDetection(now) {
   let dets;
   try { dets = state.detector.detect(video, now); } catch (e) { stopDetecting(); setStatus(`Detection stopped: ${e.message}`); return; }
   const t = (now - state.startedAt) / 1000;
-  const people = state.personTracker.update(dets, t).items.map((x) => ({ ...x, kind: 'person' }));
+  const tracked = state.personTracker.update(dets, t).items.map((x) => ({ ...x, kind: 'person' }));
+  let faces = [];
+  if (state.facesOn && state.faceDetector && tracked.length) {
+    try { faces = state.faceDetector.detect(video, now); } catch (e) { state.facesOn = false; $('faceOn').checked = false; setStatus(`Face detection stopped: ${e.message}`); }
+  }
+  const owner = matchFaces(tracked, faces);
+  const people = tracked.map((p, i) => {
+    const pose = postureFromBox(p.box, video.videoWidth, video.videoHeight);
+    const out = { ...p, posture: pose.posture, posture_confidence: Math.round(pose.confidence * 100) / 100 };
+    if (state.facesOn) {
+      const f = owner[i] === null ? null : faces[owner[i]];
+      if (f) {
+        const m = smoothMeasures(state.cueSmooth.get(p.id), faceMeasures(f.blendshapes));
+        state.cueSmooth.set(p.id, m);
+        out.face = f.box; out.head = headPoseFromMatrix(f.matrix); out.facing = facingFrom(out.head);
+        out.measures = m; out.cues = expressionCues(m);
+      } else out.facing = 'unknown';
+    }
+    return out;
+  });
   const objects = state.objTracker.update(dets, t).items.map((x) => ({ ...x, kind: 'object' }));
   state.entities = [...people, ...objects].map(withDistance);
   state.detMs = Math.round(performance.now() - t0);
   state.detGap = Math.max(120, state.detMs * 2); // never spend more than about a third of the time detecting
 }
+
+$('faceOn').addEventListener('change', async (e) => {
+  if (!e.target.checked) { state.facesOn = false; return; }
+  if (!window.__horusReady || !state.detecting) { e.target.checked = false; setStatus('Turn on Detect objects (or Demo detections) first'); return; }
+  const synthetic = state.detector?.name === 'synthetic';
+  try {
+    if (!state.faceDetector) {
+      setStatus('Loading face model (about 4 MB, first time only)…');
+      state.faceDetector = synthetic ? createSyntheticFaceDetector() : createMediaPipeFaceDetector();
+      await state.faceDetector.init();
+    }
+    state.facesOn = true;
+    setStatus('Face rectangles on. Faces are boxed, never recognised.');
+  } catch (err) {
+    state.faceDetector = null; e.target.checked = false;
+    setStatus(`Face model error: ${err.message || err}. The first load needs internet.`);
+  }
+});
 
 $('calibrate').addEventListener('click', () => {
   const known = Number($('known').value);
@@ -225,27 +272,26 @@ $('resetfov').addEventListener('click', () => {
 
 /* ---------- overlay ---------- */
 function tab(x, y, lines, { below = false } = {}) {  // x is clamped below so the tab never leaves the stage
+  lines = lines.filter(Boolean);
   ctx.font = '700 13px system-ui, sans-serif';
-  const w1 = ctx.measureText(lines[0]).width;
+  let w = ctx.measureText(lines[0]).width;
   ctx.font = '500 11px system-ui, sans-serif';
-  const w2 = lines[1] ? ctx.measureText(lines[1]).width : 0;
-  const w = Math.max(w1, w2) + 16;
-  const h = lines[1] ? 34 : 22;
+  for (const l of lines.slice(1)) w = Math.max(w, ctx.measureText(l).width);
+  w += 16;
+  const h = 8 + 14 + (lines.length - 1) * 14 + (lines.length > 1 ? 2 : 0);
   x = Math.max(1, Math.min(x, state.w - w - 1));
   const ty = below ? y : y - h;
   ctx.fillStyle = '#fff';
   ctx.beginPath();
   ctx.roundRect(x - 1, ty, w, h, below ? [0, 0, 5, 5] : [5, 5, 0, 0]);
   ctx.fill();
+  ctx.textBaseline = 'top';
   ctx.fillStyle = '#0e1116';
   ctx.font = '700 13px system-ui, sans-serif';
-  ctx.textBaseline = 'top';
   ctx.fillText(lines[0], x + 7, ty + 4);
-  if (lines[1]) {
-    ctx.fillStyle = '#3b4350';
-    ctx.font = '500 11px system-ui, sans-serif';
-    ctx.fillText(lines[1], x + 7, ty + 20);
-  }
+  ctx.fillStyle = '#3b4350';
+  ctx.font = '500 11px system-ui, sans-serif';
+  lines.slice(1).forEach((l, i) => ctx.fillText(l, x + 7, ty + 20 + i * 14));
 }
 
 function draw() {
@@ -301,7 +347,17 @@ function draw() {
       ctx.strokeRect(r.x, r.y, r.w, r.h);
       const head = e.kind === 'person' ? e.id : `${e.id} · ${e.label}`;
       const vals = [formatDistance(e.est), `${Math.round(e.score * 100)}%`].filter(Boolean).join(' · ');
-      tab(r.x, r.y < 40 ? r.y + r.h : r.y, [head, vals], { below: r.y < 40 });
+      const detail = e.kind === 'person'
+        ? [(e.cues ?? []).join(', '), e.facing && e.facing !== 'unknown' ? FACING_TEXT[e.facing] : '', e.posture !== 'unknown' ? e.posture : ''].filter(Boolean).join(' · ')
+        : '';
+      const topY = r.y < (detail ? 62 : 40);
+      tab(r.x, topY ? r.y + r.h : r.y, [head, vals, detail], { below: topY });
+      if (e.face) {
+        const fr = boxToRect([e.face.x, e.face.y, e.face.w, e.face.h], fit);
+        ctx.setLineDash([5, 3]); ctx.strokeStyle = '#fff'; ctx.lineWidth = 2;
+        ctx.strokeRect(fr.x, fr.y, fr.w, fr.h);
+        ctx.setLineDash([]);
+      }
     }
 
     if (state.draft) {
@@ -346,6 +402,20 @@ function entry(e) {
   return out;
 }
 
+function entryPerson(e) {
+  const out = entry(e);
+  out.label = 'person';
+  out.posture = e.posture;
+  out.posture_confidence = e.posture_confidence;
+  if (e.face) out.face_box = boxToArray(e.face);
+  if (e.facing) out.facing = e.facing;
+  if (e.cues) {
+    out.expression = { cues: e.cues, smile: Math.round(e.measures.smile * 100) / 100, mouth_open: Math.round(e.measures.mouthOpen * 100) / 100, brow_raise: Math.round(e.measures.browRaise * 100) / 100 };
+  }
+  if (e.head) out.head = { yaw: Math.round(e.head.yaw), pitch: Math.round(e.head.pitch), roll: Math.round(e.head.roll) };
+  return out;
+}
+
 function currentFrame() {
   return buildSceneFrame({
     t: Math.round((performance.now() - state.startedAt)) / 1000,
@@ -353,7 +423,7 @@ function currentFrame() {
     camera: { facing: state.source === 'camera' ? state.cam?.facing : 'unknown', width: video.videoWidth, height: video.videoHeight },
     timeOfDay: state.timeOfDay ?? undefined,
     objects: state.entities.filter((e) => e.kind === 'object').map(entry),
-    people: state.entities.filter((e) => e.kind === 'person').map(entry),
+    people: state.entities.filter((e) => e.kind === 'person').map(entryPerson),
     insets: state.insets.list().map((i) => ({ id: i.id, box: i.box.map((v) => Math.round(v * 1000) / 1000), zoom: i.zoom ?? 1 })),
   });
 }
@@ -389,6 +459,10 @@ function updateSide() {
   $('objects').textContent = !state.detecting && !ents.length ? 'Press Detect objects.'
     : ents.length ? `${ents.length - people} object${ents.length - people === 1 ? '' : 's'} (${animals} animal${animals === 1 ? '' : 's'}) · ${people} ${people === 1 ? 'person' : 'people'}\n` + ents.map((e) => `${e.id}  ${e.label}  ${formatDistance(e.est) || 'no distance'}`).join('\n')
       : 'Nothing found yet.';
+  $('peopleList').style.whiteSpace = 'pre-line';
+  $('peopleList').textContent = ents.filter((e) => e.kind === 'person').map((e) =>
+    `${e.id}  ${formatDistance(e.est) || 'no distance'}  ${[e.posture !== 'unknown' ? e.posture : '', e.facing && e.facing !== 'unknown' ? FACING_TEXT[e.facing] : '', ...(e.cues ?? [])].filter(Boolean).join(' · ')}`).join('\n')
+    || 'No one in view.';
   $('fovInfo').textContent = `View angle: ${state.fov.toFixed(0)}° ${state.fovCalibrated ? '(calibrated)' : '(default guess)'}`;
   const list = state.insets.list();
   $('clear').disabled = list.length === 0;

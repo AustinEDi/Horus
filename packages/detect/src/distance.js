@@ -6,6 +6,7 @@
 // spread: how much real things of this kind vary (0.2 = about 20 percent).
 export const REAL_SIZES = Object.freeze({
   person: { dim: 'h', size: 1.7, spread: 0.2 },
+  face: { dim: 'w', size: 0.14, spread: 0.15 },   // width of the face box (jaw to jaw)
   bicycle: { dim: 'h', size: 1.0, spread: 0.3 },
   car: { dim: 'h', size: 1.5, spread: 0.2 },
   motorcycle: { dim: 'h', size: 1.2, spread: 0.3 },
@@ -103,4 +104,14 @@ export function formatDistance(est) {
 export function smoothDistance(prev, next, alpha = 0.3) {
   if (!prev) return next;
   return Math.exp(Math.log(prev) + alpha * (Math.log(next) - Math.log(prev)));
+}
+
+/**
+ * A person's distance: the body gives the better number unless the body is cut off by the picture edge,
+ * then the face (if one was found) is used instead.
+ */
+export function personDistance(body, face) {
+  if (body && !body.min_only) return body;
+  if (face) return { ...face, basis: 'face' };
+  return body ?? null;
 }

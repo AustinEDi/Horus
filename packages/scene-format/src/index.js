@@ -4,6 +4,10 @@
 export const SCENE_SCHEMA = 'scene-frame/1';
 export const FACINGS = ['user', 'environment', 'unknown'];
 export const TIMES_OF_DAY = ['day', 'dusk', 'night'];
+export const PERSON_FACINGS = ['toward_camera', 'sideways', 'away', 'unknown'];
+export const POSTURES = ['standing', 'sitting', 'lying', 'unknown'];
+export const AGE_BANDS = ['child', 'teen', 'adult', 'older_adult'];
+export const PRESENTATIONS = ['feminine', 'masculine', 'unclear'];
 export const CATEGORIES = ['person', 'animal', 'vehicle', 'street', 'object'];
 
 export function buildSceneFrame({
@@ -78,7 +82,17 @@ export function validateSceneFrame(frame) {
     if (typeof o?.label !== 'string' || !o.label) e.push(`${p}: needs a label`);
     if (o?.category !== undefined && !CATEGORIES.includes(o.category)) e.push(`${p}: category must be one of ${CATEGORIES.join(', ')}`);
   });
-  validateEntries(frame.people, 'people', errors);
+  validateEntries(frame.people, 'people', errors, (q, p, e) => {
+    if (q?.facing !== undefined && !PERSON_FACINGS.includes(q.facing)) e.push(`${p}: facing must be one of ${PERSON_FACINGS.join(', ')}`);
+    if (q?.posture !== undefined && !POSTURES.includes(q.posture)) e.push(`${p}: posture must be one of ${POSTURES.join(', ')}`);
+    if (q?.expression !== undefined) {
+      if (!Array.isArray(q.expression?.cues) || !q.expression.cues.every((c) => typeof c === 'string')) e.push(`${p}: expression.cues must be an array of text`);
+    }
+    if (q?.head !== undefined && q.head !== null && !['yaw', 'pitch', 'roll'].every((k) => isNum(q.head[k]))) e.push(`${p}: head needs yaw, pitch and roll numbers`);
+    if (q?.age_range !== undefined && !AGE_BANDS.includes(q.age_range)) e.push(`${p}: age_range must be one of ${AGE_BANDS.join(', ')}`);
+    if (q?.presentation !== undefined && !PRESENTATIONS.includes(q.presentation)) e.push(`${p}: presentation must be one of ${PRESENTATIONS.join(', ')}`);
+    if (q?.label !== undefined && q.label !== 'person') e.push(`${p}: people must have label "person"`);
+  });
   validateEntries(frame.signs, 'signs', errors, (s, p, e) => {
     if (s?.text !== undefined && typeof s.text !== 'string') e.push(`${p}: text must be a string`);
   });
