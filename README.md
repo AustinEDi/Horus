@@ -12,7 +12,7 @@ No build step. Static ES modules. Everything runs in the browser, on the device.
 - No face recognition and no identities. People get anonymous ids.
 - Camera recordings and saved scenes are git-ignored.
 
-## Status: step 4 of 8
+## Status: step 5 of 8
 - Large camera view with status chips and tabs on each box (white boxes, tab at the top-left).
 - Front and rear camera with a flip button, or load a video file.
 - Day, dusk or night from the picture, with hysteresis and a clock check.
@@ -24,6 +24,7 @@ No build step. Static ES modules. Everything runs in the browser, on the device.
 - People: face rectangles (dashed white), visible expression cues (smiling, mouth open, brows raised, eyes closed, frowning), which way the person faces (from head direction) and posture (standing, sitting, lying, from box shape). Face model is about 4 MB, loaded on demand. Face points are reduced to a box straight away and never kept. Nothing identifies anyone.
 - Apparent age band and presentation label: the fields, validation and off-by-default switches exist, but no classifier is installed yet, so they stay empty.
 - Signs and text: "Read signs" reads the picture (or just your zoom regions, which is sharper) with Tesseract.js on the device. Engine plus English data is about 10 MB, downloaded once. Each line gets a persistent id (`sign_1`), a kind (stop, speed limit, prohibition, warning, direction, info, number, text) and, for a detected stop sign, its distance. Text on people and vehicles is skipped by default, so names and number plates are not read.
+- Places and pins: "Use location and compass" reads the phone's GPS and compass (rear or front camera direction, with tilt). "Look up places" asks Wikipedia and OpenStreetMap what is within about 600 m, then works out which are in front of the camera. The best match gets a marker line and tab on the picture (`place · Name`, `~140 m (GPS) · 70% likely`), a small north-up radar shows the rest, and "Drop pin" saves a place on the device (export as GeoJSON). Lookups send your position rounded to about 10 m to those two sites, only when you press the button. Your own position is never written into the scene data. Confidence never goes above 80 percent: GPS and compass are rough.
 - "Demo detections" button for trying the display with no model.
 
 ## Run
@@ -36,6 +37,7 @@ Camera access needs https or localhost.
 ## Layout
 - `packages/scene-format`: `scene-frame/1` builder and validator.
 - `packages/vision`: camera helpers, day/night estimator, inset geometry.
+- `packages/places`: distance and bearing maths, camera direction from the sensors, Wikipedia and OpenStreetMap lookups, ranking, pins.
 - `packages/signs`: text reader wrapper, line cleaning and filtering, sign kinds, sign tracker.
 - `packages/people`: face detector wrapper, expression cues, head direction, posture, face-to-person matching, optional attribute interface.
 - `packages/detect`: object detector wrapper, tracker with persistent ids, labels and categories, distance estimate and calibration.
@@ -45,8 +47,8 @@ Camera access needs https or localhost.
 1. Camera, scene format, day/night, zoom insets (done)
 2. Objects and animals, with estimated distance (done)
 3. People cues and face rectangles (done)
-4. Signs (OCR) (this step)
-5. Places and pins
+4. Signs (OCR) (done)
+5. Places and pins (this step)
 6. Scene memory and dataset export
 7. On-device "Describe" model
 8. Evaluation and a fine-tuning guide

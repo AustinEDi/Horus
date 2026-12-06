@@ -14,6 +14,9 @@ import {
 import {
   filterLines, toFrameBoxes, dropInside, dedupeReads, classifySign, SignTracker, createTesseractEngine, createSyntheticOcr,
 } from '../packages/signs/src/index.js';
+import {
+  horizontalFovDeg, nearbyPlaces, rankPlaces, PinStore, mapLink, watchLocation, watchPose,
+} from '../packages/places/src/index.js';
 import { buildSceneFrame, validateSceneFrame, boxToArray } from '../packages/scene-format/src/index.js';
 
 const $ = (id) => document.getElementById(id);
@@ -41,6 +44,9 @@ const state = {
   personTracker: new DetectionTracker({ prefix: 'person', include: ['person'] }),
   faceDetector: null, facesOn: false, cueSmooth: new Map(),
   ocr: null, reading: false, signTracker: new SignTracker(), signs: [], signsShownUntil: 0,
+  fix: null, pose: { heading: null, pitch: null }, places: [], ranked: [], placeErrors: [],
+  stopLoc: null, stopPose: null, lookedUpAt: null,
+  pins: new PinStore((() => { try { return localStorage; } catch { return null; } })()),
   entities: [],         // tracked objects and people with distance
   dist: new Map(),      // smoothed distance per id
   fov: DEFAULT_FOV_DEG,
@@ -67,7 +73,7 @@ const sampler = document.createElement('canvas');
 sampler.width = 32; sampler.height = 18;
 const sctx = sampler.getContext('2d', { willReadFrequently: true });
 
-const setStatus = (t) => { statusEl.textContent = `${t} (build 4)`; };
+const setStatus = (t) => { statusEl.textContent = `${t} (build 5)`; };
 
 /* ---------- sizing ---------- */
 function resize() {
@@ -241,6 +247,112 @@ function runDetection(now) {
   state.detGap = Math.max(120, state.detMs * 2); // never spend more than about a third of the time detecting
 }
 
+/* ---------- places: location, compass, lookup, pins ---------- */
+function hfov() {
+  return video.videoWidth ? horizontalFovDeg(video.videoWidth, video.videoHeight, state.fov) : 60;
+}
+function rank() {
+  state.ranked = state.fix && state.places.length
+    ? rankPlaces(state.places, state.fix, { headingDeg: state.pose.heading, hfovDeg: hfov(), vw: video.videoWidth || 1280, vh: video.videoHeight || 720, fovLongDeg: state.fov })
+    : [];
+}
+const bestPlace = () => state.ranked.find((p) => p.in_view && p.confidence >= 0.2) ?? null;
+
+$('locOn').addEventListener('click', async () => {
+  if (!window.__horusReady) return;
+  if (state.stopLoc) { state.stopLoc(); state.stopLoc = null; state.stopPose?.(); state.stopPose = null; state.fix = null; state.pose = { heading: null, pitch: null }; $('locOn').classList.remove('on'); updateSide(); return; }
+  try { if (typeof DeviceOrientationEvent !== 'undefined' && DeviceOrientationEvent.requestPermission) await DeviceOrientationEvent.requestPermission(); } catch { /* compass may stay off */ }
+  state.stopLoc = watchLocation((f) => { state.fix = f; updateSide(); }, (m) => { setStatus(m); });
+  state.stopPose = watchPose((p) => { state.pose = p; }, () => (state.source === 'camera' ? state.cam?.facing : 'environment') ?? 'environment');
+  $('locOn').classList.add('on');
+  setStatus('Waiting for a location fix…');
+});
+
+$('lookup').addEventListener('click', async () => {
+  if (!window.__horusReady) return;
+  if (!state.fix) { setStatus('Press Use location first'); return; }
+  setStatus('Looking up nearby places (sends your rounded position to Wikipedia and OpenStreetMap)…');
+  $('lookup').disabled = true;
+  try {
+    const r = await nearbyPlaces({ lat: state.fix.lat, lon: state.fix.lon, radiusM: 600 });
+    state.places = r.places; state.placeErrors = r.errors; state.lookedUpAt = state.fix;
+    setStatus(`${r.places.length} place${r.places.length === 1 ? '' : 's'} found${r.errors.length ? ` (${r.errors.join('; ')})` : ''}`);
+  } catch (e) { setStatus(`Lookup failed: ${e.message || e}`); }
+  $('lookup').disabled = false;
+  rank(); updateSide();
+});
+
+$('exportpins').addEventListener('click', () => {
+  const blob = new Blob([JSON.stringify(state.pins.toGeoJSON(), null, 2)], { type: 'application/geo+json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob); a.download = 'horus-pins.geojson'; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+});
+
+function renderPlaces() {
+  const box = $('placeList');
+  box.replaceChildren();
+  const show = state.ranked.slice(0, 6);
+  if (!show.length) { box.textContent = state.fix ? 'Press Look up places.' : 'Press Use location.'; }
+  for (const p of show) {
+    const row = document.createElement('div');
+    row.style.cssText = 'margin:6px 0;padding:6px 0;border-top:1px solid var(--line)';
+    const t = document.createElement('div');
+    t.textContent = `${p.in_view ? '● ' : '○ '}${p.name}`;
+    t.style.fontWeight = '600';
+    const d = document.createElement('div');
+    d.style.cssText = 'font-size:12px;color:var(--muted)';
+    d.textContent = `${p.distance_m} m · bearing ${p.bearing_deg}°${p.in_view ? ` · in view ${Math.round(p.confidence * 100)}%` : ''} · ${p.source}`;
+    const pin = document.createElement('button');
+    pin.textContent = state.pins.list().some((q) => q.place_id === p.id) ? 'Pinned' : 'Drop pin';
+    pin.disabled = pin.textContent === 'Pinned';
+    pin.style.cssText = 'min-height:36px;margin-right:8px';
+    pin.addEventListener('click', () => { state.pins.add(p); updateSide(); });
+    const map = document.createElement('a');
+    map.href = mapLink(p); map.target = '_blank'; map.rel = 'noopener noreferrer'; map.textContent = 'Open map';
+    row.append(t, d, pin, map);
+    box.appendChild(row);
+  }
+  const pins = state.pins.list();
+  $('pinList').replaceChildren(...pins.map((p) => {
+    const row = document.createElement('div');
+    row.textContent = `${p.id}  ${p.name}  `;
+    const rm = document.createElement('button');
+    rm.textContent = 'Remove'; rm.style.cssText = 'min-height:32px';
+    rm.addEventListener('click', () => { state.pins.remove(p.id); updateSide(); });
+    row.appendChild(rm);
+    return row;
+  }));
+  if (!pins.length) $('pinList').textContent = 'No pins yet.';
+  $('exportpins').disabled = pins.length === 0;
+}
+
+function drawRadar() {
+  const c = $('radar'), g = c.getContext('2d');
+  const S = c.width, mid = S / 2, R = mid - 10;
+  g.clearRect(0, 0, S, S);
+  g.strokeStyle = '#3a4352'; g.lineWidth = 1;
+  g.beginPath(); g.arc(mid, mid, R, 0, Math.PI * 2); g.stroke();
+  g.beginPath(); g.arc(mid, mid, R / 2, 0, Math.PI * 2); g.stroke();
+  g.fillStyle = '#a8b0bd'; g.font = '11px system-ui'; g.textAlign = 'center'; g.fillText('N', mid, 11);
+  const h = state.pose.heading;
+  if (h !== null) {
+    const half = hfov() / 2;
+    g.fillStyle = 'rgba(255,255,255,.14)';
+    g.beginPath(); g.moveTo(mid, mid);
+    g.arc(mid, mid, R, ((h - half - 90) * Math.PI) / 180, ((h + half - 90) * Math.PI) / 180);
+    g.closePath(); g.fill();
+  }
+  for (const p of state.ranked) {
+    const r = Math.min(1, p.distance_m / 1000) * R;
+    const a = ((p.bearing_deg - 90) * Math.PI) / 180;
+    g.fillStyle = p.in_view ? '#fff' : '#6b7587';
+    g.beginPath(); g.arc(mid + r * Math.cos(a), mid + r * Math.sin(a), p.in_view ? 4 : 3, 0, Math.PI * 2); g.fill();
+  }
+  g.fillStyle = '#5fd38d';
+  g.beginPath(); g.arc(mid, mid, 4, 0, Math.PI * 2); g.fill();
+}
+
 /* ---------- reading signs (on demand, text is slow to read) ---------- */
 const work = document.createElement('canvas');
 function drawCrop(c) {
@@ -396,6 +508,15 @@ function draw() {
       state.hitAreas.push({ id: it.id, x: bx - 8, y: by - 8, w: 44, h: 44 });
     });
 
+    // the place the camera is most likely looking at: a line at its direction with a tab
+    const bp = bestPlace();
+    if (bp) {
+      const px = fit.x + bp.x * fit.w;
+      ctx.strokeStyle = '#fff'; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.moveTo(px, fit.y + fit.h * 0.2); ctx.lineTo(px, fit.y + fit.h * 0.55); ctx.stroke();
+      tab(px - 8, fit.y + fit.h * 0.2, [`place · ${bp.name}`, `~${bp.distance_m} m (GPS) · ${Math.round(bp.confidence * 100)}% likely`]);
+    }
+
     // text that was read (shown for a few seconds after each read, then only listed)
     if (performance.now() < state.signsShownUntil) {
       ctx.lineWidth = 2; ctx.strokeStyle = '#fff';
@@ -470,6 +591,13 @@ function entry(e) {
   return out;
 }
 
+function placeEntry() {
+  const p = bestPlace();
+  if (!p) return null;
+  // the place's own position and name, never the person's
+  return { name: p.name, lat: p.lat, lon: p.lon, source: p.source, kind: p.kind, distance_m: p.distance_m, bearing_deg: p.bearing_deg, confidence: p.confidence, ...(p.wikipedia ? { wikipedia: p.wikipedia } : {}) };
+}
+
 function entrySign(sg) {
   const out = { id: sg.id, text: sg.text, kind: sg.kind, score: Math.round(sg.confidence * 100) / 100, box: boxToArray(sg.box), read_t: Math.round(sg.seen_t * 10) / 10, reads: sg.reads };
   const d = signStop(sg)?.est;
@@ -495,7 +623,12 @@ function currentFrame() {
   return buildSceneFrame({
     t: Math.round((performance.now() - state.startedAt)) / 1000,
     at: new Date().toISOString(),
-    camera: { facing: state.source === 'camera' ? state.cam?.facing : 'unknown', width: video.videoWidth, height: video.videoHeight },
+    camera: {
+      facing: state.source === 'camera' ? state.cam?.facing : 'unknown', width: video.videoWidth, height: video.videoHeight,
+      ...(state.pose.heading !== null ? { heading_deg: Math.round(state.pose.heading) } : {}),
+      ...(state.pose.pitch !== null ? { pitch_deg: Math.round(state.pose.pitch) } : {}),
+    },
+    place: placeEntry(),
     timeOfDay: state.timeOfDay ?? undefined,
     objects: state.entities.filter((e) => e.kind === 'object').map(entry),
     people: state.entities.filter((e) => e.kind === 'person').map(entryPerson),
@@ -543,6 +676,10 @@ function updateSide() {
   $('signList').textContent = state.signs.length
     ? state.signs.map((sg) => `${sg.id}  “${sg.text}”  ${sg.kind.replace('_', ' ')}  ${Math.round(sg.confidence * 100)}%`).join('\n')
     : 'Press Read signs. Zoom regions, if any, are read instead of the whole picture.';
+  rank(); renderPlaces(); drawRadar();
+  $('placeInfo').textContent = state.fix
+    ? `Position fix ±${state.fix.accuracyM} m · camera ${state.pose.heading === null ? 'direction unknown (no compass, or pointing up/down)' : `points ${Math.round(state.pose.heading)}°, tilt ${Math.round(state.pose.pitch)}°`}`
+    : 'Location off.';
   $('fovInfo').textContent = `View angle: ${state.fov.toFixed(0)}° ${state.fovCalibrated ? '(calibrated)' : '(default guess)'}`;
   const list = state.insets.list();
   $('clear').disabled = list.length === 0;

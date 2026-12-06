@@ -66,6 +66,14 @@ a{color:#9db8ff}
 <div id="side">
 <div class="card"><h2>Scene</h2><div id="sceneInfo">Waiting for a picture.</div></div>
 <div class="card"><h2>Objects</h2><div id="objects">Press Detect objects.</div></div>
+<div class="card"><h2>Place</h2>
+<div class="row" style="margin:0 0 8px"><button id="locOn">Use location and compass</button><button id="lookup">Look up places</button></div>
+<div id="placeInfo" style="font-size:12px;color:var(--muted)">Location off.</div>
+<canvas id="radar" width="220" height="220" style="display:block;margin:8px auto;max-width:100%" aria-label="Map of nearby places, north up"></canvas>
+<div id="placeList">Press Use location.</div>
+<h2 style="margin-top:10px">Pins</h2><div id="pinList">No pins yet.</div>
+<div class="row"><button id="exportpins" disabled>Download pins (GeoJSON)</button></div>
+<p style="color:var(--muted);font-size:12px">Places come from Wikipedia and OpenStreetMap. Pressing Look up sends your position, rounded to about 10 m, to those two sites, and nothing else. Your own position is never put in the scene data or saved. Pins stay on this device.</p></div>
 <div class="card"><h2>Signs and text</h2>
 <div id="signList">Press Read signs.</div>
 <label class="chk"><input type="checkbox" id="skipText" checked> Skip text on people and vehicles (names, number plates)</label>
@@ -94,6 +102,6 @@ window.addEventListener('error', (e) => {
   f.textContent = 'Horus could not start: ' + (e.message || e.error) + '\nTry a hard refresh, or use python3 serve.py (it disables caching).';
 });
 </script>
-<script type="module" src="./demo.js?v=4"></script>
+<script type="module" src="./demo.js?v=5"></script>
 </body>
 </html>

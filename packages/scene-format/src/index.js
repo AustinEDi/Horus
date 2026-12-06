@@ -9,6 +9,7 @@ export const POSTURES = ['standing', 'sitting', 'lying', 'unknown'];
 export const AGE_BANDS = ['child', 'teen', 'adult', 'older_adult'];
 export const PRESENTATIONS = ['feminine', 'masculine', 'unclear'];
 export const SIGN_KINDS = ['stop', 'speed_limit', 'prohibition', 'warning', 'direction', 'info', 'number', 'text'];
+export const PLACE_SOURCES = ['wikipedia', 'osm', 'wikipedia+osm'];
 export const CATEGORIES = ['person', 'animal', 'vehicle', 'street', 'object'];
 
 export function buildSceneFrame({
@@ -23,6 +24,8 @@ export function buildSceneFrame({
       facing: camera?.facing ?? 'unknown',
       width: camera?.width ?? 0,
       height: camera?.height ?? 0,
+      ...(camera?.heading_deg !== undefined ? { heading_deg: camera.heading_deg } : {}),
+      ...(camera?.pitch_deg !== undefined ? { pitch_deg: camera.pitch_deg } : {}),
     },
     time_of_day: timeOfDay ?? { state: 'day', confidence: 0, luma: 0, clock: null, indoor_dark_possible: false },
     scene,
@@ -75,6 +78,19 @@ export function validateSceneFrame(frame) {
   if (!FACINGS.includes(frame.camera?.facing)) errors.push(`camera.facing must be one of ${FACINGS.join(', ')}`);
   for (const k of ['width', 'height']) {
     if (!Number.isInteger(frame.camera?.[k]) || frame.camera[k] < 0) errors.push(`camera.${k} must be a whole number >= 0`);
+  }
+  for (const k of ['heading_deg', 'pitch_deg']) {
+    const v = frame.camera?.[k];
+    if (v !== undefined && v !== null && !isNum(v)) errors.push(`camera.${k} must be a number or null`);
+  }
+  const pl = frame.place;
+  if (pl !== null && pl !== undefined) {
+    if (typeof pl.name !== 'string' || !pl.name) errors.push('place.name is required');
+    if (!isNum(pl.lat) || pl.lat < -90 || pl.lat > 90) errors.push('place.lat must be -90..90');
+    if (!isNum(pl.lon) || pl.lon < -180 || pl.lon > 180) errors.push('place.lon must be -180..180');
+    if (pl.source !== undefined && !PLACE_SOURCES.includes(pl.source)) errors.push(`place.source must be one of ${PLACE_SOURCES.join(', ')}`);
+    if (pl.distance_m !== undefined && (!isNum(pl.distance_m) || pl.distance_m < 0)) errors.push('place.distance_m must be a number >= 0');
+    if (pl.confidence !== undefined && (!isNum(pl.confidence) || pl.confidence < 0 || pl.confidence > 1)) errors.push('place.confidence must be 0..1');
   }
   const tod = frame.time_of_day;
   if (!TIMES_OF_DAY.includes(tod?.state)) errors.push(`time_of_day.state must be one of ${TIMES_OF_DAY.join(', ')}`);
