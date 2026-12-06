@@ -11,6 +11,9 @@ import {
   headPoseFromMatrix, faceMeasures, expressionCues, facingFrom, smoothMeasures, FACING_TEXT,
   postureFromBox, matchFaces, createMediaPipeFaceDetector, createSyntheticFaceDetector,
 } from '../packages/people/src/index.js';
+import {
+  filterLines, toFrameBoxes, dropInside, dedupeReads, classifySign, SignTracker, createTesseractEngine, createSyntheticOcr,
+} from '../packages/signs/src/index.js';
 import { buildSceneFrame, validateSceneFrame, boxToArray } from '../packages/scene-format/src/index.js';
 
 const $ = (id) => document.getElementById(id);
@@ -37,6 +40,7 @@ const state = {
   objTracker: new DetectionTracker({ prefix: 'object', ignore: ['person'] }),
   personTracker: new DetectionTracker({ prefix: 'person', include: ['person'] }),
   faceDetector: null, facesOn: false, cueSmooth: new Map(),
+  ocr: null, reading: false, signTracker: new SignTracker(), signs: [], signsShownUntil: 0,
   entities: [],         // tracked objects and people with distance
   dist: new Map(),      // smoothed distance per id
   fov: DEFAULT_FOV_DEG,
@@ -63,7 +67,7 @@ const sampler = document.createElement('canvas');
 sampler.width = 32; sampler.height = 18;
 const sctx = sampler.getContext('2d', { willReadFrequently: true });
 
-const setStatus = (t) => { statusEl.textContent = `${t} (build 3)`; };
+const setStatus = (t) => { statusEl.textContent = `${t} (build 4)`; };
 
 /* ---------- sizing ---------- */
 function resize() {
@@ -237,6 +241,59 @@ function runDetection(now) {
   state.detGap = Math.max(120, state.detMs * 2); // never spend more than about a third of the time detecting
 }
 
+/* ---------- reading signs (on demand, text is slow to read) ---------- */
+const work = document.createElement('canvas');
+function drawCrop(c) {
+  const sw = c.w * video.videoWidth, sh = c.h * video.videoHeight;
+  const k = Math.min(3, Math.max(0.25, 1280 / Math.max(sw, sh)));
+  work.width = Math.max(8, Math.round(sw * k)); work.height = Math.max(8, Math.round(sh * k));
+  const wctx = work.getContext('2d', { willReadFrequently: true });
+  wctx.drawImage(video, c.x * video.videoWidth, c.y * video.videoHeight, sw, sh, 0, 0, work.width, work.height);
+  return work;
+}
+
+async function readSigns() {
+  if (!window.__horusReady || state.reading) return;
+  if (!hasPicture()) { setStatus('Start the camera or load a video first'); return; }
+  state.reading = true; $('readsigns').disabled = true;
+  try {
+    const synthetic = state.detector?.name === 'synthetic';
+    const want = synthetic ? 'synthetic-ocr' : 'tesseract';
+    if (state.ocr && state.ocr.name !== want) { await state.ocr.close(); state.ocr = null; }
+    if (!state.ocr) {
+      setStatus(synthetic ? 'Starting demo text reader…' : 'Loading text reader (about 10 MB, first time only)…');
+      state.ocr = synthetic ? createSyntheticOcr() : createTesseractEngine();
+      await state.ocr.init();
+    }
+    setStatus('Reading text…');
+    const t0 = performance.now();
+    const regions = state.insets.list();
+    const crops = regions.length ? regions.map((i) => ({ x: i.box[0], y: i.box[1], w: i.box[2], h: i.box[3] })) : [{ x: 0, y: 0, w: 1, h: 1 }];
+    let all = [];
+    for (const c of crops) {
+      const cv = drawCrop(c);
+      all = all.concat(toFrameBoxes(filterLines(await state.ocr.read(cv)), cv.width, cv.height, c));
+    }
+    if ($('skipText').checked) {
+      const skip = state.entities.filter((e) => e.kind === 'person' || categoryOf(e.label) === 'vehicle').map((e) => e.box);
+      all = dropInside(all, skip);
+    }
+    const reads = dedupeReads(all.map((l) => ({ text: l.text, confidence: l.confidence, box: l.box, kind: classifySign(l.text) })));
+    state.signs = state.signTracker.update(reads, (performance.now() - state.startedAt) / 1000);
+    state.signsShownUntil = performance.now() + 6000;
+    setStatus(`Read ${reads.length} line${reads.length === 1 ? '' : 's'} of text in ${((performance.now() - t0) / 1000).toFixed(1)} s${regions.length ? ' (zoom regions only)' : ''}`);
+  } catch (e) {
+    state.ocr = null;
+    setStatus(`Text reader error: ${e.message || e}. The first load needs internet.`);
+  } finally {
+    state.reading = false; $('readsigns').disabled = false; updateSide();
+  }
+}
+$('readsigns').addEventListener('click', readSigns);
+$('clearsigns').addEventListener('click', () => { state.signTracker.clear(); state.signs = []; updateSide(); });
+
+const signStop = (s) => state.entities.find((e) => e.label === 'stop sign' && s.box.x + s.box.w / 2 >= e.box.x && s.box.x + s.box.w / 2 <= e.box.x + e.box.w && s.box.y + s.box.h / 2 >= e.box.y && s.box.y + s.box.h / 2 <= e.box.y + e.box.h);
+
 $('faceOn').addEventListener('change', async (e) => {
   if (!e.target.checked) { state.facesOn = false; return; }
   if (!window.__horusReady || !state.detecting) { e.target.checked = false; setStatus('Turn on Detect objects (or Demo detections) first'); return; }
@@ -339,6 +396,17 @@ function draw() {
       state.hitAreas.push({ id: it.id, x: bx - 8, y: by - 8, w: 44, h: 44 });
     });
 
+    // text that was read (shown for a few seconds after each read, then only listed)
+    if (performance.now() < state.signsShownUntil) {
+      ctx.lineWidth = 2; ctx.strokeStyle = '#fff';
+      for (const sg of state.signs) {
+        const r = boxToRect([sg.box.x, sg.box.y, sg.box.w, sg.box.h], fit);
+        ctx.strokeRect(r.x, r.y, r.w, r.h);
+        const d = signStop(sg)?.est;
+        tab(r.x, r.y < 40 ? r.y + r.h : r.y, [`${sg.id}${d ? ` · ${formatDistance(d)}` : ''}`, `reads “${sg.text}” ${Math.round(sg.confidence * 100)}%`], { below: r.y < 40 });
+      }
+    }
+
     // tracked things: white box, tab at the top-left with the status values
     ctx.lineWidth = 2;
     for (const e of state.entities) {
@@ -402,6 +470,13 @@ function entry(e) {
   return out;
 }
 
+function entrySign(sg) {
+  const out = { id: sg.id, text: sg.text, kind: sg.kind, score: Math.round(sg.confidence * 100) / 100, box: boxToArray(sg.box), read_t: Math.round(sg.seen_t * 10) / 10, reads: sg.reads };
+  const d = signStop(sg)?.est;
+  if (d) { out.distance_m = d.distance_m; out.distance_uncertainty_m = d.distance_uncertainty_m; out.distance_basis = d.basis; }
+  return out;
+}
+
 function entryPerson(e) {
   const out = entry(e);
   out.label = 'person';
@@ -424,6 +499,7 @@ function currentFrame() {
     timeOfDay: state.timeOfDay ?? undefined,
     objects: state.entities.filter((e) => e.kind === 'object').map(entry),
     people: state.entities.filter((e) => e.kind === 'person').map(entryPerson),
+    signs: state.signs.map(entrySign),
     insets: state.insets.list().map((i) => ({ id: i.id, box: i.box.map((v) => Math.round(v * 1000) / 1000), zoom: i.zoom ?? 1 })),
   });
 }
@@ -463,6 +539,10 @@ function updateSide() {
   $('peopleList').textContent = ents.filter((e) => e.kind === 'person').map((e) =>
     `${e.id}  ${formatDistance(e.est) || 'no distance'}  ${[e.posture !== 'unknown' ? e.posture : '', e.facing && e.facing !== 'unknown' ? FACING_TEXT[e.facing] : '', ...(e.cues ?? [])].filter(Boolean).join(' · ')}`).join('\n')
     || 'No one in view.';
+  $('signList').style.whiteSpace = 'pre-line';
+  $('signList').textContent = state.signs.length
+    ? state.signs.map((sg) => `${sg.id}  “${sg.text}”  ${sg.kind.replace('_', ' ')}  ${Math.round(sg.confidence * 100)}%`).join('\n')
+    : 'Press Read signs. Zoom regions, if any, are read instead of the whole picture.';
   $('fovInfo').textContent = `View angle: ${state.fov.toFixed(0)}° ${state.fovCalibrated ? '(calibrated)' : '(default guess)'}`;
   const list = state.insets.list();
   $('clear').disabled = list.length === 0;

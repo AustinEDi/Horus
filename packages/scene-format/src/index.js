@@ -8,6 +8,7 @@ export const PERSON_FACINGS = ['toward_camera', 'sideways', 'away', 'unknown'];
 export const POSTURES = ['standing', 'sitting', 'lying', 'unknown'];
 export const AGE_BANDS = ['child', 'teen', 'adult', 'older_adult'];
 export const PRESENTATIONS = ['feminine', 'masculine', 'unclear'];
+export const SIGN_KINDS = ['stop', 'speed_limit', 'prohibition', 'warning', 'direction', 'info', 'number', 'text'];
 export const CATEGORIES = ['person', 'animal', 'vehicle', 'street', 'object'];
 
 export function buildSceneFrame({
@@ -94,7 +95,8 @@ export function validateSceneFrame(frame) {
     if (q?.label !== undefined && q.label !== 'person') e.push(`${p}: people must have label "person"`);
   });
   validateEntries(frame.signs, 'signs', errors, (s, p, e) => {
-    if (s?.text !== undefined && typeof s.text !== 'string') e.push(`${p}: text must be a string`);
+    if (typeof s?.text !== 'string' || !s.text) e.push(`${p}: needs the text that was read`);
+    if (s?.kind !== undefined && !SIGN_KINDS.includes(s.kind)) e.push(`${p}: kind must be one of ${SIGN_KINDS.join(', ')}`);
   });
   validateEntries(frame.insets, 'insets', errors, (s, p, e) => {
     if (!isNum(s?.zoom) || s.zoom <= 0) e.push(`${p}: zoom must be a number > 0`);

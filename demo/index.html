@@ -60,11 +60,17 @@ a{color:#9db8ff}
 <label class="btn" for="file">Load video</label><input id="file" type="file" accept="video/*" hidden>
 <button id="detect">Detect objects</button>
 <button id="demo">Demo detections</button>
+<button id="readsigns">Read signs</button>
 </div>
 </div>
 <div id="side">
 <div class="card"><h2>Scene</h2><div id="sceneInfo">Waiting for a picture.</div></div>
 <div class="card"><h2>Objects</h2><div id="objects">Press Detect objects.</div></div>
+<div class="card"><h2>Signs and text</h2>
+<div id="signList">Press Read signs.</div>
+<label class="chk"><input type="checkbox" id="skipText" checked> Skip text on people and vehicles (names, number plates)</label>
+<div class="row"><button id="clearsigns">Clear signs</button></div>
+<p style="color:var(--muted);font-size:12px">Text is read on this device with Tesseract.js. It takes a few seconds, so it runs when you press the button, not every frame. Draw a zoom region over a sign first for a sharper read.</p></div>
 <div class="card"><h2>People</h2>
 <label class="chk"><input type="checkbox" id="faceOn"> Face rectangles and expression cues</label>
 <label class="chk off"><input type="checkbox" id="ageOn" disabled> Apparent age band (needs a classifier, none installed)</label>
@@ -88,6 +94,6 @@ window.addEventListener('error', (e) => {
   f.textContent = 'Horus could not start: ' + (e.message || e.error) + '\nTry a hard refresh, or use python3 serve.py (it disables caching).';
 });
 </script>
-<script type="module" src="./demo.js?v=3"></script>
+<script type="module" src="./demo.js?v=4"></script>
 </body>
 </html>
