@@ -1,0 +1,13 @@
+{
+  "name": "horus",
+  "version": "0.1.0",
+  "description": "Browser app that interprets what a camera sees (objects, people cues, signs, places, day or night) as structured scene data for robots and training sets.",
+  "type": "module",
+  "license": "MIT",
+  "scripts": {
+    "test": "node --test",
+    "lint": "npx eslint .",
+    "serve": "python3 serve.py"
+  },
+  "engines": { "node": ">=18" }
+}

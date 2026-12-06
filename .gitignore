@@ -1,0 +1,9 @@
+node_modules/
+*.zip
+.env
+.env.*
+# Camera recordings and saved scenes can contain people. Never commit them to a public repo.
+recordings/
+*.scene.json
+*.mp4
+*.webm

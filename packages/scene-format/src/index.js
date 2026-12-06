@@ -1,0 +1,83 @@
+// scene-frame/1: what Horus knows about one moment, as plain JSON a robot or a training script can read.
+// Boxes are normalised [x, y, w, h] in 0..1 of the camera frame (origin top-left), so they survive any resolution.
+
+export const SCENE_SCHEMA = 'scene-frame/1';
+export const FACINGS = ['user', 'environment', 'unknown'];
+export const TIMES_OF_DAY = ['day', 'dusk', 'night'];
+
+export function buildSceneFrame({
+  t = 0, at = null, camera, timeOfDay, scene = null,
+  objects = [], people = [], signs = [], place = null, insets = [],
+} = {}) {
+  return {
+    schema: SCENE_SCHEMA,
+    t,
+    at,
+    camera: {
+      facing: camera?.facing ?? 'unknown',
+      width: camera?.width ?? 0,
+      height: camera?.height ?? 0,
+    },
+    time_of_day: timeOfDay ?? { state: 'day', confidence: 0, luma: 0, clock: null, indoor_dark_possible: false },
+    scene,
+    objects,
+    people,
+    signs,
+    place,
+    insets,
+  };
+}
+
+const isNum = (v) => typeof v === 'number' && Number.isFinite(v);
+
+export function validateBox(box, path, errors) {
+  if (!Array.isArray(box) || box.length !== 4 || !box.every(isNum)) {
+    errors.push(`${path}: box must be [x, y, w, h] numbers`);
+    return;
+  }
+  const [x, y, w, h] = box;
+  if (w <= 0 || h <= 0) errors.push(`${path}: box needs a positive width and height`);
+  if (x < -1e-6 || y < -1e-6 || x + w > 1 + 1e-6 || y + h > 1 + 1e-6) errors.push(`${path}: box is outside the frame (0..1)`);
+}
+
+function validateEntries(list, key, errors, extra) {
+  if (!Array.isArray(list)) { errors.push(`${key} must be an array`); return; }
+  const seen = new Set();
+  list.forEach((item, i) => {
+    const p = `${key}[${i}]`;
+    if (typeof item?.id !== 'string' || !item.id) errors.push(`${p}: needs an id`);
+    else if (seen.has(item.id)) errors.push(`${p}: duplicate id ${item.id}`);
+    else seen.add(item.id);
+    validateBox(item?.box, `${p}.box`, errors);
+    if (item?.distance_m !== undefined && item.distance_m !== null && (!isNum(item.distance_m) || item.distance_m < 0)) {
+      errors.push(`${p}: distance_m must be a number >= 0`);
+    }
+    if (item?.face_box !== undefined && item.face_box !== null) validateBox(item.face_box, `${p}.face_box`, errors);
+    if (extra) extra(item, p, errors);
+  });
+}
+
+export function validateSceneFrame(frame) {
+  const errors = [];
+  if (!frame || typeof frame !== 'object') return { ok: false, errors: ['frame must be an object'] };
+  if (frame.schema !== SCENE_SCHEMA) errors.push(`schema must be ${SCENE_SCHEMA}`);
+  if (!isNum(frame.t)) errors.push('t must be a number');
+  if (!FACINGS.includes(frame.camera?.facing)) errors.push(`camera.facing must be one of ${FACINGS.join(', ')}`);
+  for (const k of ['width', 'height']) {
+    if (!Number.isInteger(frame.camera?.[k]) || frame.camera[k] < 0) errors.push(`camera.${k} must be a whole number >= 0`);
+  }
+  const tod = frame.time_of_day;
+  if (!TIMES_OF_DAY.includes(tod?.state)) errors.push(`time_of_day.state must be one of ${TIMES_OF_DAY.join(', ')}`);
+  if (!isNum(tod?.confidence) || tod.confidence < 0 || tod.confidence > 1) errors.push('time_of_day.confidence must be 0..1');
+  validateEntries(frame.objects, 'objects', errors, (o, p, e) => {
+    if (typeof o?.label !== 'string' || !o.label) e.push(`${p}: needs a label`);
+  });
+  validateEntries(frame.people, 'people', errors);
+  validateEntries(frame.signs, 'signs', errors, (s, p, e) => {
+    if (s?.text !== undefined && typeof s.text !== 'string') e.push(`${p}: text must be a string`);
+  });
+  validateEntries(frame.insets, 'insets', errors, (s, p, e) => {
+    if (!isNum(s?.zoom) || s.zoom <= 0) e.push(`${p}: zoom must be a number > 0`);
+  });
+  return { ok: errors.length === 0, errors };
+}
