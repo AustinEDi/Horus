@@ -4,6 +4,7 @@
 export const SCENE_SCHEMA = 'scene-frame/1';
 export const FACINGS = ['user', 'environment', 'unknown'];
 export const TIMES_OF_DAY = ['day', 'dusk', 'night'];
+export const CATEGORIES = ['person', 'animal', 'vehicle', 'street', 'object'];
 
 export function buildSceneFrame({
   t = 0, at = null, camera, timeOfDay, scene = null,
@@ -52,6 +53,10 @@ function validateEntries(list, key, errors, extra) {
     if (item?.distance_m !== undefined && item.distance_m !== null && (!isNum(item.distance_m) || item.distance_m < 0)) {
       errors.push(`${p}: distance_m must be a number >= 0`);
     }
+    if (item?.distance_uncertainty_m !== undefined && item.distance_uncertainty_m !== null && (!isNum(item.distance_uncertainty_m) || item.distance_uncertainty_m < 0)) {
+      errors.push(`${p}: distance_uncertainty_m must be a number >= 0`);
+    }
+    if (item?.score !== undefined && (!isNum(item.score) || item.score < 0 || item.score > 1)) errors.push(`${p}: score must be 0..1`);
     if (item?.face_box !== undefined && item.face_box !== null) validateBox(item.face_box, `${p}.face_box`, errors);
     if (extra) extra(item, p, errors);
   });
@@ -71,6 +76,7 @@ export function validateSceneFrame(frame) {
   if (!isNum(tod?.confidence) || tod.confidence < 0 || tod.confidence > 1) errors.push('time_of_day.confidence must be 0..1');
   validateEntries(frame.objects, 'objects', errors, (o, p, e) => {
     if (typeof o?.label !== 'string' || !o.label) e.push(`${p}: needs a label`);
+    if (o?.category !== undefined && !CATEGORIES.includes(o.category)) e.push(`${p}: category must be one of ${CATEGORIES.join(', ')}`);
   });
   validateEntries(frame.people, 'people', errors);
   validateEntries(frame.signs, 'signs', errors, (s, p, e) => {
@@ -80,4 +86,16 @@ export function validateSceneFrame(frame) {
     if (!isNum(s?.zoom) || s.zoom <= 0) e.push(`${p}: zoom must be a number > 0`);
   });
   return { ok: errors.length === 0, errors };
+}
+
+/** {x, y, w, h} in 0..1 -> [x, y, w, h] rounded and kept inside the frame, ready for scene-frame/1. */
+export function boxToArray(box, digits = 3) {
+  const k = 10 ** digits;
+  const min = 1 / k;
+  const clamp = (v) => Math.min(1, Math.max(0, v));
+  const x1 = clamp(box.x + box.w), y1 = clamp(box.y + box.h);
+  const w = Math.max(x1 - clamp(box.x), min), h = Math.max(y1 - clamp(box.y), min);
+  const x = Math.min(clamp(box.x), 1 - w), y = Math.min(clamp(box.y), 1 - h);
+  const r = (v) => Math.round(v * k) / k;
+  return [r(x), r(y), r(w), r(h)];
 }

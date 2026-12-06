@@ -3,7 +3,11 @@ import {
   lumaStats, DayNightEstimator,
   fitRect, toNorm, normBox, boxToRect, cropForInset, effectiveZoom, placeInsets, connector, InsetManager,
 } from '../packages/vision/src/index.js';
-import { buildSceneFrame, validateSceneFrame } from '../packages/scene-format/src/index.js';
+import {
+  DetectionTracker, categoryOf, estimateDistance, calibrateFov, formatDistance, smoothDistance, REAL_SIZES,
+  DEFAULT_FOV_DEG, createMediaPipeObjectDetector, createSyntheticDetector,
+} from '../packages/detect/src/index.js';
+import { buildSceneFrame, validateSceneFrame, boxToArray } from '../packages/scene-format/src/index.js';
 
 const $ = (id) => document.getElementById(id);
 const video = $('video');
@@ -25,13 +29,36 @@ const state = {
   hitAreas: [],         // close buttons: {id, x, y, w, h}
   startedAt: performance.now(),
   fit: { x: 0, y: 0, w: 0, h: 0, scale: 1 },
+  detector: null, detecting: false, lastDet: 0, detGap: 150, detMs: 0,
+  objTracker: new DetectionTracker({ prefix: 'object', ignore: ['person'] }),
+  personTracker: new DetectionTracker({ prefix: 'person', include: ['person'] }),
+  entities: [],         // tracked objects and people with distance
+  dist: new Map(),      // smoothed distance per id
+  fov: DEFAULT_FOV_DEG,
+  fovCalibrated: false,
 };
+
+const fovKey = (facing) => `horus.fov.${facing}`;
+function loadFov(facing) {
+  try {
+    const v = Number(localStorage.getItem(fovKey(facing)));
+    if (v >= 30 && v <= 120) { state.fov = v; state.fovCalibrated = true; return; }
+  } catch { /* storage can be blocked */ }
+  state.fov = DEFAULT_FOV_DEG; state.fovCalibrated = false;
+}
+function saveFov(facing) {
+  try {
+    if (state.fovCalibrated) localStorage.setItem(fovKey(facing), String(state.fov));
+    else localStorage.removeItem(fovKey(facing));
+  } catch { /* ignore */ }
+}
+const r1 = (d) => (d < 10 ? Math.round(d * 10) / 10 : Math.round(d));
 
 const sampler = document.createElement('canvas');
 sampler.width = 32; sampler.height = 18;
 const sctx = sampler.getContext('2d', { willReadFrequently: true });
 
-const setStatus = (t) => { statusEl.textContent = `${t} (build 1)`; };
+const setStatus = (t) => { statusEl.textContent = `${t} (build 2)`; };
 
 /* ---------- sizing ---------- */
 function resize() {
@@ -55,6 +82,7 @@ async function openCamera(facing) {
     video.removeAttribute('src');
     const cam = await startCamera(video, facing);
     state.cam = cam; state.facing = facing; state.source = 'camera';
+    loadFov(cam.facing);
     $('flip').disabled = false;
     setupHardwareZoom(cam);
     $('hint').style.display = 'none';
@@ -122,14 +150,88 @@ canvas.addEventListener('pointercancel', () => { state.draft = null; });
 
 $('clear').addEventListener('click', () => { state.insets.clear(); updateSide(); });
 
+/* ---------- detection ---------- */
+async function startDetecting(synthetic) {
+  if (!hasPicture()) { setStatus('Start the camera or load a video first'); return; }
+  try {
+    if (state.detector && state.detector.name !== (synthetic ? 'synthetic' : 'mediapipe-objects')) { state.detector.close?.(); state.detector = null; }
+    if (!state.detector) {
+      setStatus(synthetic ? 'Starting demo detections…' : 'Loading object model (about 4.5 MB, first time only)…');
+      state.detector = synthetic ? createSyntheticDetector() : createMediaPipeObjectDetector();
+      await state.detector.init();
+    }
+    state.detecting = true;
+    $('detect').classList.toggle('on', !synthetic);
+    $('demo').classList.toggle('on', synthetic);
+    setStatus(synthetic ? 'Demo detections (not real)' : 'Detecting objects');
+  } catch (e) {
+    state.detector = null;
+    setStatus(`Model error: ${e.message || e}. The first load needs internet.`);
+  }
+}
+function stopDetecting() {
+  state.detecting = false; state.entities = [];
+  $('detect').classList.remove('on'); $('demo').classList.remove('on');
+  setStatus('Detection off');
+}
+$('detect').addEventListener('click', () => {
+  if (!window.__horusReady) return;
+  if (state.detecting && state.detector?.name === 'mediapipe-objects') stopDetecting(); else startDetecting(false);
+});
+$('demo').addEventListener('click', () => {
+  if (!window.__horusReady) return;
+  if (state.detecting && state.detector?.name === 'synthetic') stopDetecting(); else startDetecting(true);
+});
+if (new URLSearchParams(location.search).has('synthetic')) window.__horusAutoSynthetic = true;
+
+function withDistance(e) {
+  const est = estimateDistance({ label: e.label, box: e.box, vw: video.videoWidth, vh: video.videoHeight, fovDeg: state.fov });
+  if (est) {
+    const sm = smoothDistance(state.dist.get(e.id), est.distance_m);
+    state.dist.set(e.id, sm);
+    est.distance_m = r1(sm);
+  }
+  return { ...e, est };
+}
+
+function runDetection(now) {
+  if (!state.detecting || !state.detector || !hasPicture() || now - state.lastDet < state.detGap) return;
+  state.lastDet = now;
+  const t0 = performance.now();
+  let dets;
+  try { dets = state.detector.detect(video, now); } catch (e) { stopDetecting(); setStatus(`Detection stopped: ${e.message}`); return; }
+  const t = (now - state.startedAt) / 1000;
+  const people = state.personTracker.update(dets, t).items.map((x) => ({ ...x, kind: 'person' }));
+  const objects = state.objTracker.update(dets, t).items.map((x) => ({ ...x, kind: 'object' }));
+  state.entities = [...people, ...objects].map(withDistance);
+  state.detMs = Math.round(performance.now() - t0);
+  state.detGap = Math.max(120, state.detMs * 2); // never spend more than about a third of the time detecting
+}
+
+$('calibrate').addEventListener('click', () => {
+  const known = Number($('known').value);
+  const cands = state.entities.filter((e) => REAL_SIZES[e.label]).sort((a, b) => b.box.w * b.box.h - a.box.w * a.box.h);
+  if (!cands.length) { setStatus('Nothing with a known size is in view to calibrate on'); return; }
+  const fov = calibrateFov({ label: cands[0].label, box: cands[0].box, knownDistanceM: known, vw: video.videoWidth, vh: video.videoHeight });
+  if (fov === null) { setStatus('Could not calibrate. Check the distance.'); return; }
+  state.fov = fov; state.fovCalibrated = true; state.dist.clear();
+  saveFov(state.cam?.facing ?? 'unknown');
+  setStatus(`Calibrated on ${cands[0].id} at ${known} m`);
+});
+$('resetfov').addEventListener('click', () => {
+  state.fov = DEFAULT_FOV_DEG; state.fovCalibrated = false; state.dist.clear();
+  saveFov(state.cam?.facing ?? 'unknown');
+});
+
 /* ---------- overlay ---------- */
-function tab(x, y, lines, { below = false } = {}) {
+function tab(x, y, lines, { below = false } = {}) {  // x is clamped below so the tab never leaves the stage
   ctx.font = '700 13px system-ui, sans-serif';
   const w1 = ctx.measureText(lines[0]).width;
   ctx.font = '500 11px system-ui, sans-serif';
   const w2 = lines[1] ? ctx.measureText(lines[1]).width : 0;
   const w = Math.max(w1, w2) + 16;
   const h = lines[1] ? 34 : 22;
+  x = Math.max(1, Math.min(x, state.w - w - 1));
   const ty = below ? y : y - h;
   ctx.fillStyle = '#fff';
   ctx.beginPath();
@@ -147,6 +249,7 @@ function tab(x, y, lines, { below = false } = {}) {
 }
 
 function draw() {
+  runDetection(performance.now());
   ctx.clearRect(0, 0, state.w, state.h);
   state.hitAreas = [];
   if (hasPicture()) {
@@ -190,6 +293,17 @@ function draw() {
       state.hitAreas.push({ id: it.id, x: bx - 8, y: by - 8, w: 44, h: 44 });
     });
 
+    // tracked things: white box, tab at the top-left with the status values
+    ctx.lineWidth = 2;
+    for (const e of state.entities) {
+      const r = boxToRect([e.box.x, e.box.y, e.box.w, e.box.h], fit);
+      ctx.strokeStyle = '#fff';
+      ctx.strokeRect(r.x, r.y, r.w, r.h);
+      const head = e.kind === 'person' ? e.id : `${e.id} · ${e.label}`;
+      const vals = [formatDistance(e.est), `${Math.round(e.score * 100)}%`].filter(Boolean).join(' · ');
+      tab(r.x, r.y < 40 ? r.y + r.h : r.y, [head, vals], { below: r.y < 40 });
+    }
+
     if (state.draft) {
       const box = normBox(state.draft.a, state.draft.b, 0);
       if (box) {
@@ -221,12 +335,25 @@ function sample() {
   updateSide();
 }
 
+function entry(e) {
+  const out = { id: e.id, label: e.label, category: categoryOf(e.label), score: Math.round(e.score * 100) / 100, box: boxToArray(e.box) };
+  if (e.est) {
+    out.distance_m = e.est.distance_m;
+    out.distance_uncertainty_m = e.est.distance_uncertainty_m;
+    out.distance_basis = e.est.basis;
+    if (e.est.min_only) out.distance_min_only = true;
+  }
+  return out;
+}
+
 function currentFrame() {
   return buildSceneFrame({
     t: Math.round((performance.now() - state.startedAt)) / 1000,
     at: new Date().toISOString(),
     camera: { facing: state.source === 'camera' ? state.cam?.facing : 'unknown', width: video.videoWidth, height: video.videoHeight },
     timeOfDay: state.timeOfDay ?? undefined,
+    objects: state.entities.filter((e) => e.kind === 'object').map(entry),
+    people: state.entities.filter((e) => e.kind === 'person').map(entry),
     insets: state.insets.list().map((i) => ({ id: i.id, box: i.box.map((v) => Math.round(v * 1000) / 1000), zoom: i.zoom ?? 1 })),
   });
 }
@@ -237,6 +364,7 @@ function updateHud() {
   const chips = [];
   if (t) chips.push(`${t.state[0].toUpperCase()}${t.state.slice(1)} · ${Math.round(t.confidence * 100)}%`);
   chips.push(side, `${video.videoWidth}×${video.videoHeight}`, `${state.fps} fps`);
+  if (state.detecting) chips.push(`detect ${state.detMs} ms`);
   $('hud').replaceChildren(...chips.map((c) => { const s = document.createElement('span'); s.textContent = c; return s; }));
 }
 
@@ -254,6 +382,14 @@ function updateSide() {
     if (t.indoor_dark_possible) rows.push('Dark picture in daytime: might be indoors or covered.');
     for (const r of rows) { const p = document.createElement('p'); p.textContent = r; info.appendChild(p); }
   }
+  const ents = state.entities;
+  const animals = ents.filter((e) => categoryOf(e.label) === 'animal').length;
+  const people = ents.filter((e) => e.kind === 'person').length;
+  $('objects').style.whiteSpace = 'pre-line';
+  $('objects').textContent = !state.detecting && !ents.length ? 'Press Detect objects.'
+    : ents.length ? `${ents.length - people} object${ents.length - people === 1 ? '' : 's'} (${animals} animal${animals === 1 ? '' : 's'}) · ${people} ${people === 1 ? 'person' : 'people'}\n` + ents.map((e) => `${e.id}  ${e.label}  ${formatDistance(e.est) || 'no distance'}`).join('\n')
+      : 'Nothing found yet.';
+  $('fovInfo').textContent = `View angle: ${state.fov.toFixed(0)}° ${state.fovCalibrated ? '(calibrated)' : '(default guess)'}`;
   const list = state.insets.list();
   $('clear').disabled = list.length === 0;
   $('regions').textContent = list.length

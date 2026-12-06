@@ -74,3 +74,19 @@ test('non-objects are rejected', () => {
   assert.equal(validateSceneFrame(null).ok, false);
   assert.equal(validateSceneFrame('x').ok, false);
 });
+
+test('boxToArray rounds and keeps boxes inside the frame', async () => {
+  const { boxToArray } = await import('../packages/scene-format/src/index.js');
+  assert.deepEqual(boxToArray({ x: -0.1, y: 0.2, w: 0.3, h: 0.9 }), [0, 0.2, 0.2, 0.8]);
+  assert.deepEqual(boxToArray({ x: 0.123456, y: 0.5, w: 0.1, h: 0.1 }), [0.123, 0.5, 0.1, 0.1]);
+  const tiny = boxToArray({ x: 1.2, y: 0.5, w: 0.1, h: 0.1 });
+  assert.equal(validateSceneFrame({ ...good(), objects: [{ id: 'a', label: 'x', box: tiny }] }).ok, true);
+});
+
+test('categories and scores are checked', () => {
+  const f = good();
+  f.objects = [{ id: 'object_1', label: 'dog', category: 'animal', score: 0.8, box: [0.1, 0.1, 0.2, 0.2], distance_m: 5, distance_uncertainty_m: 2 }];
+  assert.equal(validateSceneFrame(f).ok, true);
+  f.objects[0].category = 'pet'; f.objects[0].score = 3; f.objects[0].distance_uncertainty_m = -1;
+  assert.equal(validateSceneFrame(f).errors.length, 3);
+});
