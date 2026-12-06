@@ -6,6 +6,7 @@ const browserGlobals = {
   setInterval: 'readonly', clearInterval: 'readonly', console: 'readonly',
   ResizeObserver: 'readonly', structuredClone: 'readonly', getComputedStyle: 'readonly',
   location: 'readonly', history: 'readonly', TextEncoder: 'readonly', localStorage: 'readonly', URLSearchParams: 'readonly',
+  DeviceOrientationEvent: 'readonly', AbortController: 'readonly',
 };
 
 export default [
