@@ -17,6 +17,9 @@ import {
 import {
   horizontalFovDeg, nearbyPlaces, rankPlaces, PinStore, mapLink, watchLocation, watchPose,
 } from '../packages/places/src/index.js';
+import {
+  redactionRegions, redactImageData, SceneMemory, toDatasetZip, privacySummary,
+} from '../packages/dataset/src/index.js';
 import { buildSceneFrame, validateSceneFrame, boxToArray } from '../packages/scene-format/src/index.js';
 
 const $ = (id) => document.getElementById(id);
@@ -47,6 +50,7 @@ const state = {
   fix: null, pose: { heading: null, pitch: null }, places: [], ranked: [], placeErrors: [],
   stopLoc: null, stopPose: null, lookedUpAt: null,
   pins: new PinStore((() => { try { return localStorage; } catch { return null; } })()),
+  samples: [], memory: new SceneMemory(), memoryAt: 0, MAX_SAMPLES: 150,
   entities: [],         // tracked objects and people with distance
   dist: new Map(),      // smoothed distance per id
   fov: DEFAULT_FOV_DEG,
@@ -73,7 +77,7 @@ const sampler = document.createElement('canvas');
 sampler.width = 32; sampler.height = 18;
 const sctx = sampler.getContext('2d', { willReadFrequently: true });
 
-const setStatus = (t) => { statusEl.textContent = `${t} (build 5)`; };
+const setStatus = (t) => { statusEl.textContent = `${t} (build 6)`; };
 
 /* ---------- sizing ---------- */
 function resize() {
@@ -353,6 +357,83 @@ function drawRadar() {
   g.beginPath(); g.arc(mid, mid, 4, 0, Math.PI * 2); g.fill();
 }
 
+/* ---------- dataset: capture with faces covered, scene memory ---------- */
+const keepFaces = () => $('keepFaces').checked;
+
+$('keepFaces').addEventListener('change', (e) => {
+  if (e.target.checked && !window.confirm('Keep faces visible in saved pictures? Anyone you share the dataset with could see them. Only do this for yourself, or with permission.')) e.target.checked = false;
+  $('faceWarn').style.display = e.target.checked ? 'block' : 'none';
+});
+
+async function capture() {
+  if (!window.__horusReady) return;
+  if (!hasPicture()) { setStatus('Start the camera or load a video first'); return; }
+  if (!state.detecting && !keepFaces()) { setStatus('Turn on Detect objects (or Demo detections) first, so faces can be found and covered'); return; }
+  if (state.samples.length >= state.MAX_SAMPLES) { setStatus(`The dataset holds ${state.MAX_SAMPLES} pictures at most. Download it and clear it first.`); return; }
+  const frame = JSON.parse(JSON.stringify(currentFrame()));
+  const k = Math.min(1, 1280 / Math.max(video.videoWidth, video.videoHeight));
+  const cv = document.createElement('canvas');
+  cv.width = Math.round(video.videoWidth * k); cv.height = Math.round(video.videoHeight * k);
+  const c2 = cv.getContext('2d', { willReadFrequently: true });
+  c2.drawImage(video, 0, 0, cv.width, cv.height);
+  const regions = redactionRegions(frame, { faces: !keepFaces(), plates: $('blurPlates').checked });
+  if (regions.length) {
+    const img = c2.getImageData(0, 0, cv.width, cv.height);
+    redactImageData(img, regions);
+    c2.putImageData(img, 0, 0);
+  }
+  const blob = await new Promise((res) => cv.toBlob(res, 'image/jpeg', 0.85));
+  if (!blob) { setStatus('Could not make the picture'); return; }
+  frame.privacy = { faces_blurred: !keepFaces(), plates_blurred: $('blurPlates').checked };
+  frame.redactions = regions.map((r) => ({ kind: r.kind, x: Math.round(r.x * 1000) / 1000, y: Math.round(r.y * 1000) / 1000, w: Math.round(r.w * 1000) / 1000, h: Math.round(r.h * 1000) / 1000 }));
+  const sample = { index: state.samples.length, jpeg: new Uint8Array(await blob.arrayBuffer()), width: cv.width, height: cv.height, frame, url: URL.createObjectURL(blob) };
+  state.samples.push(sample);
+  setStatus(`Saved picture ${state.samples.length}${regions.length ? ` (${regions.length} area${regions.length === 1 ? '' : 's'} pixelated)` : ''}`);
+  updateSide();
+}
+$('capture').addEventListener('click', capture);
+
+$('downloadds').addEventListener('click', () => {
+  if (!state.samples.length) return;
+  const zip = toDatasetZip(state.samples, { description: 'Horus dataset' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([zip], { type: 'application/zip' }));
+  a.download = `horus-dataset-${new Date().toISOString().slice(0, 10)}.zip`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+});
+$('cleards').addEventListener('click', () => {
+  for (const s of state.samples) URL.revokeObjectURL(s.url);
+  state.samples = [];
+  updateSide();
+});
+$('forget').addEventListener('click', () => { state.memory.clear(); updateSide(); });
+
+function renderDataset() {
+  const n = state.samples.length;
+  const bytes = state.samples.reduce((a, s) => a + s.jpeg.length, 0);
+  const p = privacySummary(state.samples);
+  $('dsInfo').textContent = n
+    ? `${n} picture${n === 1 ? '' : 's'} (${(bytes / 1048576).toFixed(1)} MB) · faces pixelated in ${p.faces_blurred} · plates covered in ${p.plates_blurred} · kept in memory only until you download or reload`
+    : 'No pictures yet. Press Save to dataset on the picture.';
+  $('downloadds').disabled = !n; $('cleards').disabled = !n;
+  $('thumbs').replaceChildren(...state.samples.slice(-24).map((s) => {
+    const im = document.createElement('img');
+    im.src = s.url; im.alt = `Saved picture ${s.index + 1}`;
+    im.style.cssText = 'width:64px;height:40px;object-fit:cover;border-radius:4px;border:1px solid var(--line)';
+    return im;
+  }));
+}
+function renderMemory() {
+  const now = (performance.now() - state.startedAt) / 1000;
+  const sm = state.memory.summary(now);
+  const seen = state.memory.gone(now).slice(0, 6);
+  $('memInfo').style.whiteSpace = 'pre-line';
+  $('memInfo').textContent = state.memory.items.size
+    ? `In view now: ${sm.in_view_now} · seen earlier: ${sm.seen_before}${seen.length ? `\n` + seen.map((i) => `${i.id} ${i.label} last seen ${Math.round(now - i.last_t)} s ago${i.last_distance_m ? ` at ~${i.last_distance_m} m` : ''}`).join('\n') : ''}`
+    : 'Nothing remembered yet. Turn on Detect objects.';
+}
+
 /* ---------- reading signs (on demand, text is slow to read) ---------- */
 const work = document.createElement('canvas');
 function drawCrop(c) {
@@ -576,6 +657,7 @@ function sample() {
   sctx.drawImage(video, 0, 0, sampler.width, sampler.height);
   const { data } = sctx.getImageData(0, 0, sampler.width, sampler.height);
   state.timeOfDay = state.estimator.update(lumaStats(data, sampler.width, sampler.height));
+  if (performance.now() - state.memoryAt > 1000 && (state.detecting || state.signs.length)) { state.memory.observe(currentFrame()); state.memoryAt = performance.now(); }
   updateHud();
   updateSide();
 }
@@ -676,7 +758,7 @@ function updateSide() {
   $('signList').textContent = state.signs.length
     ? state.signs.map((sg) => `${sg.id}  “${sg.text}”  ${sg.kind.replace('_', ' ')}  ${Math.round(sg.confidence * 100)}%`).join('\n')
     : 'Press Read signs. Zoom regions, if any, are read instead of the whole picture.';
-  rank(); renderPlaces(); drawRadar();
+  rank(); renderPlaces(); drawRadar(); renderDataset(); renderMemory();
   $('placeInfo').textContent = state.fix
     ? `Position fix ±${state.fix.accuracyM} m · camera ${state.pose.heading === null ? 'direction unknown (no compass, or pointing up/down)' : `points ${Math.round(state.pose.heading)}°, tilt ${Math.round(state.pose.pitch)}°`}`
     : 'Location off.';

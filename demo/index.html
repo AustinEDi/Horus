@@ -38,6 +38,8 @@ a{color:#9db8ff}
 .chk.off{color:var(--muted)}
 .chk input{width:20px;height:20px}
 @media (max-width:820px){
+  #controls{flex-wrap:nowrap;justify-content:flex-start;overflow-x:auto;padding-bottom:2px;scrollbar-width:none}
+  #controls>*{flex:none}
   #controls button,#controls label.btn{font-size:12px;padding:0 10px}
   #main{grid-template-columns:1fr;grid-template-rows:62% minmax(0,1fr);gap:10px}
 }
@@ -61,11 +63,23 @@ a{color:#9db8ff}
 <button id="detect">Detect objects</button>
 <button id="demo">Demo detections</button>
 <button id="readsigns">Read signs</button>
+<button id="capture">Save to dataset</button>
 </div>
 </div>
 <div id="side">
 <div class="card"><h2>Scene</h2><div id="sceneInfo">Waiting for a picture.</div></div>
 <div class="card"><h2>Objects</h2><div id="objects">Press Detect objects.</div></div>
+<div class="card"><h2>Dataset</h2>
+<div id="dsInfo">No pictures yet.</div>
+<div id="thumbs" style="display:flex;gap:4px;flex-wrap:wrap;margin:8px 0"></div>
+<label class="chk"><input type="checkbox" id="blurPlates" checked> Cover vehicle number plates</label>
+<label class="chk"><input type="checkbox" id="keepFaces"> Keep faces visible (not recommended)</label>
+<p id="faceWarn" style="display:none;color:#ffb4b4;font-size:12px">Faces will be visible in saved pictures. Do not share them without permission.</p>
+<div class="row"><button id="downloadds" disabled>Download dataset (.zip)</button><button id="cleards" disabled>Clear</button></div>
+<p style="color:var(--muted);font-size:12px">Faces (and heads, if no face was found) are pixelated before a picture is kept, and a picture is only taken while detection is on. This is best effort: a missed face stays visible, so look at the pictures before sharing. Pictures stay in memory until you download them. The zip holds the pictures, scene data, YOLO and COCO labels, and a caption for each.</p></div>
+<div class="card"><h2>Scene memory</h2><div id="memInfo">Nothing remembered yet.</div>
+<div class="row"><button id="forget">Forget</button></div>
+<p style="color:var(--muted);font-size:12px">What was seen recently, kept in memory only and forgotten when you reload or press Forget.</p></div>
 <div class="card"><h2>Place</h2>
 <div class="row" style="margin:0 0 8px"><button id="locOn">Use location and compass</button><button id="lookup">Look up places</button></div>
 <div id="placeInfo" style="font-size:12px;color:var(--muted)">Location off.</div>
@@ -102,6 +116,6 @@ window.addEventListener('error', (e) => {
   f.textContent = 'Horus could not start: ' + (e.message || e.error) + '\nTry a hard refresh, or use python3 serve.py (it disables caching).';
 });
 </script>
-<script type="module" src="./demo.js?v=5"></script>
+<script type="module" src="./demo.js?v=6"></script>
 </body>
 </html>
