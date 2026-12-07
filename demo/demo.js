@@ -20,6 +20,7 @@ import {
 import {
   redactionRegions, redactImageData, SceneMemory, toDatasetZip, privacySummary,
 } from '../packages/dataset/src/index.js';
+import { buildPrompt, fitSize, createSmolVlmEngine, createSyntheticDescriber } from '../packages/describe/src/index.js';
 import { buildSceneFrame, validateSceneFrame, boxToArray } from '../packages/scene-format/src/index.js';
 
 const $ = (id) => document.getElementById(id);
@@ -55,6 +56,7 @@ const state = {
   dist: new Map(),      // smoothed distance per id
   fov: DEFAULT_FOV_DEG,
   fovCalibrated: false,
+  describer: null, describing: false, desc: null, // desc: {text, model, at}
 };
 
 const fovKey = (facing) => `horus.fov.${facing}`;
@@ -77,7 +79,7 @@ const sampler = document.createElement('canvas');
 sampler.width = 32; sampler.height = 18;
 const sctx = sampler.getContext('2d', { willReadFrequently: true });
 
-const setStatus = (t) => { statusEl.textContent = `${t} (build 6)`; };
+const setStatus = (t) => { statusEl.textContent = `${t} (build 7)`; };
 
 /* ---------- sizing ---------- */
 function resize() {
@@ -711,6 +713,7 @@ function currentFrame() {
       ...(state.pose.pitch !== null ? { pitch_deg: Math.round(state.pose.pitch) } : {}),
     },
     place: placeEntry(),
+    scene: freshDescription(),
     timeOfDay: state.timeOfDay ?? undefined,
     objects: state.entities.filter((e) => e.kind === 'object').map(entry),
     people: state.entities.filter((e) => e.kind === 'person').map(entryPerson),
@@ -758,6 +761,9 @@ function updateSide() {
   $('signList').textContent = state.signs.length
     ? state.signs.map((sg) => `${sg.id}  “${sg.text}”  ${sg.kind.replace('_', ' ')}  ${Math.round(sg.confidence * 100)}%`).join('\n')
     : 'Press Read signs. Zoom regions, if any, are read instead of the whole picture.';
+  const fd = freshDescription();
+  $('caption').style.display = fd ? 'block' : 'none';
+  if (fd) $('caption').textContent = fd.description;
   rank(); renderPlaces(); drawRadar(); renderDataset(); renderMemory();
   $('placeInfo').textContent = state.fix
     ? `Position fix ±${state.fix.accuracyM} m · camera ${state.pose.heading === null ? 'direction unknown (no compass, or pointing up/down)' : `points ${Math.round(state.pose.heading)}°, tilt ${Math.round(state.pose.pitch)}°`}`
@@ -773,6 +779,95 @@ function updateSide() {
   const v = validateSceneFrame(frame);
   $('json').textContent = (v.ok ? '' : `INVALID: ${v.errors.join('; ')}\n`) + JSON.stringify(frame, null, 2);
 }
+
+/* ---------- describe: small vision-language model, on demand ---------- */
+const DESC_FRESH_MS = 30000;
+function freshDescription() {
+  const d = state.desc;
+  return d && performance.now() - d.at < DESC_FRESH_MS ? { description: d.text, model: d.model } : null;
+}
+
+// What the model sees: a small copy of the picture with faces (and plates) already pixelated.
+function describeCanvas() {
+  const size = fitSize(video.videoWidth, video.videoHeight, 512);
+  const cv = document.createElement('canvas');
+  cv.width = size.w; cv.height = size.h;
+  const c2 = cv.getContext('2d', { willReadFrequently: true });
+  c2.drawImage(video, 0, 0, size.w, size.h);
+  const regions = redactionRegions(currentFrame(), { faces: !keepFaces(), plates: true });
+  if (regions.length) {
+    const img = c2.getImageData(0, 0, size.w, size.h);
+    redactImageData(img, regions);
+    c2.putImageData(img, 0, 0);
+  }
+  return cv;
+}
+
+function descProgress() {
+  const files = new Map();
+  return (p) => {
+    files.set(p.file, [p.loaded ?? 0, p.total ?? 0]);
+    let l = 0, t = 0;
+    for (const [a, b] of files.values()) { l += a; t += b; }
+    $('descBar').style.display = 'block';
+    $('descBar').value = t ? l / t : 0;
+    $('descInfo').textContent = `Downloading model: ${(l / 1048576).toFixed(0)} of ${(t / 1048576).toFixed(0)} MB`;
+  };
+}
+
+async function ensureDescriber(demo) {
+  if (state.describer) return state.describer;
+  if (!demo && !window.confirm('Download the describe model? It is a few hundred MB, downloaded once and then kept by the browser. Best on Wi-Fi.')) return null;
+  const onProgress = descProgress();
+  const e = demo ? createSyntheticDescriber() : createSmolVlmEngine({ onProgress });
+  $('descInfo').textContent = 'Loading the model…';
+  await (demo ? e.init(onProgress) : e.init());
+  state.describer = e;
+  $('descBar').style.display = 'none';
+  $('descInfo').textContent = demo ? 'Demo describer ready (no real model).' : `Model ready (${e.device === 'webgpu' ? 'WebGPU' : 'WASM, slow'}).`;
+  $('descFree').disabled = false;
+  return e;
+}
+
+async function describeNow(demo = false) {
+  if (!window.__horusReady || state.describing) return;
+  if (!hasPicture()) { setStatus('Start the camera or load a video first'); return; }
+  if (!state.detecting && !keepFaces()) { setStatus('Turn on Detect objects (or Demo detections) first, so faces can be found and covered before the model sees the picture'); return; }
+  state.describing = true;
+  for (const id of ['describe', 'descGo', 'descDemo']) $(id).disabled = true;
+  try {
+    const e = await ensureDescriber(demo);
+    if (!e) return;
+    const t0 = performance.now();
+    $('descText').textContent = '';
+    setStatus('Describing…');
+    const text = await e.describe(describeCanvas(), buildPrompt($('descQ').value), { onToken: (tok) => { $('descText').textContent += tok; } });
+    state.desc = { text, model: e.name, at: performance.now() };
+    $('descText').textContent = text || '(The model said nothing.)';
+    $('descInfo').textContent = `Done in ${((performance.now() - t0) / 1000).toFixed(1)} s with ${e.name}. Saved with the next picture for 30 s.`;
+    setStatus('Described');
+  } catch (err) {
+    $('descBar').style.display = 'none';
+    $('descInfo').textContent = `Could not describe: ${err?.message ?? err}. The model may be too big for this browser; try Chrome with WebGPU, or the demo describer.`;
+    state.describer = null;
+    setStatus('Describe failed');
+  } finally {
+    state.describing = false;
+    for (const id of ['describe', 'descGo', 'descDemo']) $(id).disabled = false;
+    updateSide();
+  }
+}
+$('describe').addEventListener('click', () => describeNow(false));
+$('descGo').addEventListener('click', () => describeNow(false));
+$('descDemo').addEventListener('click', () => describeNow(true));
+$('descFree').addEventListener('click', async () => {
+  await state.describer?.close();
+  state.describer = null; state.desc = null;
+  $('descFree').disabled = true;
+  $('descInfo').textContent = 'Unloaded. The downloaded files stay in the browser cache until you clear site data.';
+  $('descText').textContent = 'Press Describe on the picture.';
+  updateSide();
+});
 
 /* ---------- export ---------- */
 $('copy').addEventListener('click', async () => {

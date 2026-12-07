@@ -92,6 +92,11 @@ export function validateSceneFrame(frame) {
     if (pl.distance_m !== undefined && (!isNum(pl.distance_m) || pl.distance_m < 0)) errors.push('place.distance_m must be a number >= 0');
     if (pl.confidence !== undefined && (!isNum(pl.confidence) || pl.confidence < 0 || pl.confidence > 1)) errors.push('place.confidence must be 0..1');
   }
+  const sc = frame.scene;
+  if (sc !== null && sc !== undefined) {
+    if (typeof sc !== 'object' || typeof sc.description !== 'string' || !sc.description.trim()) errors.push('scene.description must be text');
+    else if (sc.model !== undefined && typeof sc.model !== 'string') errors.push('scene.model must be text');
+  }
   const tod = frame.time_of_day;
   if (!TIMES_OF_DAY.includes(tod?.state)) errors.push(`time_of_day.state must be one of ${TIMES_OF_DAY.join(', ')}`);
   if (!isNum(tod?.confidence) || tod.confidence < 0 || tod.confidence > 1) errors.push('time_of_day.confidence must be 0..1');

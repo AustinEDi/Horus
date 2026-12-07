@@ -5,7 +5,7 @@ const browserGlobals = {
   cancelAnimationFrame: 'readonly', setTimeout: 'readonly', clearTimeout: 'readonly',
   setInterval: 'readonly', clearInterval: 'readonly', console: 'readonly',
   ResizeObserver: 'readonly', structuredClone: 'readonly', getComputedStyle: 'readonly',
-  location: 'readonly', history: 'readonly', TextEncoder: 'readonly', TextDecoder: 'readonly', localStorage: 'readonly', URLSearchParams: 'readonly',
+  location: 'readonly', history: 'readonly', TextEncoder: 'readonly', TextDecoder: 'readonly', globalThis: 'readonly', localStorage: 'readonly', URLSearchParams: 'readonly',
   DeviceOrientationEvent: 'readonly', AbortController: 'readonly',
 };
 

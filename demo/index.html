@@ -24,6 +24,7 @@ button,label.btn{min-height:44px;padding:0 12px;border-radius:999px;border:1px s
 button:disabled{opacity:.45;cursor:default}
 button.on{background:#fff;color:#0e1116;border-color:#fff}
 #hint{position:absolute;left:0;right:0;top:46%;text-align:center;color:var(--muted);padding:0 24px;pointer-events:none}
+#caption{display:none;position:absolute;left:10px;right:10px;top:48px;background:var(--chip);padding:8px 12px;border-radius:12px;font-size:13px;line-height:1.35;pointer-events:none;max-height:28%;overflow:hidden}
 #zoomwrap{display:none;position:absolute;left:12px;bottom:66px;background:var(--chip);border-radius:12px;padding:6px 12px;font-size:12px}
 #zoomwrap input{vertical-align:middle;width:140px}
 #side{overflow-y:auto;display:flex;flex-direction:column;gap:12px;min-height:0;padding-right:2px}
@@ -54,6 +55,7 @@ a{color:#9db8ff}
 <video id="video" playsinline muted></video>
 <canvas id="overlay"></canvas>
 <div id="hud"></div>
+<div id="caption"></div>
 <div id="hint">Start the camera or load a video.<br>Then drag on the picture to draw a zoom region.</div>
 <div id="zoomwrap"><label>Camera zoom <input id="hwzoom" type="range" aria-label="Camera zoom"></label></div>
 <div id="controls">
@@ -63,6 +65,7 @@ a{color:#9db8ff}
 <button id="detect">Detect objects</button>
 <button id="demo">Demo detections</button>
 <button id="readsigns">Read signs</button>
+<button id="describe">Describe</button>
 <button id="capture">Save to dataset</button>
 </div>
 </div>
@@ -77,6 +80,13 @@ a{color:#9db8ff}
 <p id="faceWarn" style="display:none;color:#ffb4b4;font-size:12px">Faces will be visible in saved pictures. Do not share them without permission.</p>
 <div class="row"><button id="downloadds" disabled>Download dataset (.zip)</button><button id="cleards" disabled>Clear</button></div>
 <p style="color:var(--muted);font-size:12px">Faces (and heads, if no face was found) are pixelated before a picture is kept, and a picture is only taken while detection is on. This is best effort: a missed face stays visible, so look at the pictures before sharing. Pictures stay in memory until you download them. The zip holds the pictures, scene data, YOLO and COCO labels, and a caption for each.</p></div>
+<div class="card"><h2>Describe scene</h2>
+<div id="descInfo" style="font-size:12px;color:var(--muted)">Not loaded. The first press downloads a small vision model once.</div>
+<progress id="descBar" max="1" value="0" style="display:none;width:100%;margin:6px 0"></progress>
+<input id="descQ" type="text" maxlength="200" placeholder="Optional question, e.g. what is on the table?" aria-label="Optional question about the scene" style="width:100%;min-height:40px;border-radius:10px;border:1px solid #3a4352;background:#1d2430;color:#fff;padding:0 10px;margin-top:8px">
+<div id="descText" style="margin-top:8px;white-space:pre-wrap">Press Describe on the picture.</div>
+<div class="row"><button id="descGo">Describe now</button><button id="descDemo">Try demo describer</button><button id="descFree" disabled>Unload model</button></div>
+<p style="color:var(--muted);font-size:12px">SmolVLM-256M (Apache-2.0) runs on this device through Transformers.js, on a button press only. It needs WebGPU for a usable speed; without it, it still works but can take a minute or more. The picture it sees has faces and plates pixelated first, and it is told not to identify anyone or guess age, gender or feelings. It can be wrong: treat the text as a hint, not a fact. A description from the last 30 seconds is saved with the next picture you add to the dataset.</p></div>
 <div class="card"><h2>Scene memory</h2><div id="memInfo">Nothing remembered yet.</div>
 <div class="row"><button id="forget">Forget</button></div>
 <p style="color:var(--muted);font-size:12px">What was seen recently, kept in memory only and forgotten when you reload or press Forget.</p></div>
@@ -116,6 +126,6 @@ window.addEventListener('error', (e) => {
   f.textContent = 'Horus could not start: ' + (e.message || e.error) + '\nTry a hard refresh, or use python3 serve.py (it disables caching).';
 });
 </script>
-<script type="module" src="./demo.js?v=6"></script>
+<script type="module" src="./demo.js?v=7"></script>
 </body>
 </html>

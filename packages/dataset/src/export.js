@@ -66,7 +66,10 @@ export function toYolo(samples) {
 
 /** One line per picture in the layout Hugging Face "imagefolder" datasets read: file_name plus text. */
 export function toMetadataJsonl(samples) {
-  return samples.map((s, i) => JSON.stringify({ file_name: `images/${imageName(i)}`, text: captionFromFrame(s.frame), caption_source: 'template' })).join('\n');
+  return samples.map((s, i) => JSON.stringify({
+    file_name: `images/${imageName(i)}`, text: captionFromFrame(s.frame), caption_source: 'template',
+    ...(s.frame.scene?.description ? { description: s.frame.scene.description, description_source: s.frame.scene.model ?? 'model' } : {}),
+  })).join('\n');
 }
 
 export function privacySummary(samples) {
@@ -86,7 +89,7 @@ ${p.samples} pictures, each with a scene description.
 - frames/        one scene-frame/1 JSON per picture: objects, people cues, signs, place, time of day, distances
 - labels/        YOLO box labels (classes.txt, data.yaml)
 - annotations.json   COCO boxes
-- metadata.jsonl     picture file name plus a caption made by a fixed template (caption_source: template)
+- metadata.jsonl     picture file name plus a caption made by a fixed template (caption_source: template); a description field too when the on-device Describe model was used
 - captions and frames never contain names, identities, ages or genders
 
 ## Privacy
