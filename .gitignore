@@ -7,3 +7,9 @@ recordings/
 *.scene.json
 *.mp4
 *.webm
+
+# datasets contain pictures, possibly of people: never commit them
+horus-dataset-*/
+dataset/
+dataset-fixed/
+eval-*.json
