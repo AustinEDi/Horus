@@ -98,6 +98,15 @@ a{color:#9db8ff}
 <h2 style="margin-top:10px">Pins</h2><div id="pinList">No pins yet.</div>
 <div class="row"><button id="exportpins" disabled>Download pins (GeoJSON)</button></div>
 <p style="color:var(--muted);font-size:12px">Places come from Wikipedia and OpenStreetMap. Pressing Look up sends your position, rounded to about 10 m, to those two sites, and nothing else. Your own position is never put in the scene data or saved. Pins stay on this device.</p></div>
+<div class="card"><h2>Cloud landmark look-up (optional)</h2>
+<label class="chk"><input type="checkbox" id="cloudOn"> Allow sending a picture to Google Cloud Vision</label>
+<div id="cloudBody" style="display:none">
+<input id="cloudKey" type="password" autocomplete="off" placeholder="Your Cloud Vision API key" aria-label="Cloud Vision API key" style="width:100%;min-height:40px;border-radius:10px;border:1px solid #3a4352;background:#1d2430;color:#fff;padding:0 10px;margin-top:6px">
+<div class="row"><button id="cloudSave">Save key</button><button id="cloudForget">Forget key</button><button id="cloudGo">Look up landmark</button><button id="cloudDemo">Demo (no network)</button></div>
+</div>
+<div id="cloudInfo" style="font-size:12px;color:var(--muted);margin-top:6px">Off. Nothing leaves this device.</div>
+<div id="cloudList"></div>
+<p style="color:var(--muted);font-size:12px">Use this when GPS and compass do not name a building. Each press asks first, then sends ONE picture (faces and plates already pixelated, 640 px) to Google, using your own key; Google processes it under its terms and your Google project's billing. Nothing is sent otherwise, and at most 20 look-ups per page load. Your key stays in this browser only: restrict it in Google Cloud to the Vision API (and to your site if you can). A result is a guess with a score, not proof. Detection must be on, so faces are covered first.</p></div>
 <div class="card"><h2>Signs and text</h2>
 <div id="signList">Press Read signs.</div>
 <label class="chk"><input type="checkbox" id="skipText" checked> Skip text on people and vehicles (names, number plates)</label>
@@ -126,6 +135,6 @@ window.addEventListener('error', (e) => {
   f.textContent = 'Horus could not start: ' + (e.message || e.error) + '\nTry a hard refresh, or use python3 serve.py (it disables caching).';
 });
 </script>
-<script type="module" src="./demo.js?v=7"></script>
+<script type="module" src="./demo.js?v=8"></script>
 </body>
 </html>

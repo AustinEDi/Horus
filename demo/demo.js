@@ -21,6 +21,7 @@ import {
   redactionRegions, redactImageData, SceneMemory, toDatasetZip, privacySummary,
 } from '../packages/dataset/src/index.js';
 import { buildPrompt, fitSize, createSmolVlmEngine, createSyntheticDescriber } from '../packages/describe/src/index.js';
+import { createVisionLookup, createSyntheticLookup, toCloudPlace, KeyStore, MAX_CALLS_PER_SESSION } from '../packages/landmarks/src/index.js';
 import { buildSceneFrame, validateSceneFrame, boxToArray } from '../packages/scene-format/src/index.js';
 
 const $ = (id) => document.getElementById(id);
@@ -57,6 +58,7 @@ const state = {
   fov: DEFAULT_FOV_DEG,
   fovCalibrated: false,
   describer: null, describing: false, desc: null, // desc: {text, model, at}
+  cloud: null, cloudBusy: false, cloudResults: [], cloudPlace: null, // cloudPlace: a chosen result, fresh for 60 s
 };
 
 const fovKey = (facing) => `horus.fov.${facing}`;
@@ -79,7 +81,7 @@ const sampler = document.createElement('canvas');
 sampler.width = 32; sampler.height = 18;
 const sctx = sampler.getContext('2d', { willReadFrequently: true });
 
-const setStatus = (t) => { statusEl.textContent = `${t} (build 7)`; };
+const setStatus = (t) => { statusEl.textContent = `${t} (build 8)`; };
 
 /* ---------- sizing ---------- */
 function resize() {
@@ -676,7 +678,7 @@ function entry(e) {
 }
 
 function placeEntry() {
-  const p = bestPlace();
+  const p = bestPlace() ?? freshCloudPlace();
   if (!p) return null;
   // the place's own position and name, never the person's
   return { name: p.name, lat: p.lat, lon: p.lon, source: p.source, kind: p.kind, distance_m: p.distance_m, bearing_deg: p.bearing_deg, confidence: p.confidence, ...(p.wikipedia ? { wikipedia: p.wikipedia } : {}) };
@@ -764,7 +766,7 @@ function updateSide() {
   const fd = freshDescription();
   $('caption').style.display = fd ? 'block' : 'none';
   if (fd) $('caption').textContent = fd.description;
-  rank(); renderPlaces(); drawRadar(); renderDataset(); renderMemory();
+  rank(); renderPlaces(); renderCloud(); drawRadar(); renderDataset(); renderMemory();
   $('placeInfo').textContent = state.fix
     ? `Position fix ±${state.fix.accuracyM} m · camera ${state.pose.heading === null ? 'direction unknown (no compass, or pointing up/down)' : `points ${Math.round(state.pose.heading)}°, tilt ${Math.round(state.pose.pitch)}°`}`
     : 'Location off.';
@@ -788,8 +790,8 @@ function freshDescription() {
 }
 
 // What the model sees: a small copy of the picture with faces (and plates) already pixelated.
-function describeCanvas() {
-  const size = fitSize(video.videoWidth, video.videoHeight, 512);
+function describeCanvas(longest = 512) {
+  const size = fitSize(video.videoWidth, video.videoHeight, longest);
   const cv = document.createElement('canvas');
   cv.width = size.w; cv.height = size.h;
   const c2 = cv.getContext('2d', { willReadFrequently: true });
@@ -868,6 +870,94 @@ $('descFree').addEventListener('click', async () => {
   $('descText').textContent = 'Press Describe on the picture.';
   updateSide();
 });
+
+/* ---------- cloud landmark look-up: optional, off, one picture per press ---------- */
+const keyStore = new KeyStore((() => { try { return localStorage; } catch { return null; } })());
+const CLOUD_FRESH_MS = 60000;
+function freshCloudPlace() {
+  const c = state.cloudPlace;
+  return c && c.lat !== undefined && performance.now() - c.at < CLOUD_FRESH_MS ? c : null;
+}
+$('cloudKey').value = keyStore.get();
+
+$('cloudOn').addEventListener('change', (e) => {
+  $('cloudBody').style.display = e.target.checked ? 'block' : 'none';
+  if (!e.target.checked) { state.cloud = null; state.cloudResults = []; state.cloudPlace = null; }
+  $('cloudInfo').textContent = e.target.checked ? 'On. Nothing is sent until you press Look up landmark and confirm.' : 'Off. Nothing leaves this device.';
+  updateSide();
+});
+$('cloudSave').addEventListener('click', () => {
+  const v = $('cloudKey').value.trim();
+  if (!v) { $('cloudInfo').textContent = 'Paste a key first.'; return; }
+  $('cloudInfo').textContent = keyStore.set(v) ? 'Key saved in this browser.' : 'This browser would not save the key; it will work until you reload.';
+  state.cloud = null;
+});
+$('cloudForget').addEventListener('click', () => { keyStore.clear(); $('cloudKey').value = ''; state.cloud = null; $('cloudInfo').textContent = 'Key forgotten.'; });
+
+async function pictureBase64() {
+  const cv = describeCanvas(640);
+  const blob = await new Promise((res) => cv.toBlob(res, 'image/jpeg', 0.8));
+  if (!blob) throw new Error('Could not make the picture');
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(bin);
+}
+
+async function cloudLookup(demo) {
+  if (!window.__horusReady || state.cloudBusy) return;
+  if (!$('cloudOn').checked) return;
+  if (!hasPicture()) { setStatus('Start the camera or load a video first'); return; }
+  if (!state.detecting && !keepFaces()) { setStatus('Turn on Detect objects (or Demo detections) first, so faces can be found and covered before anything is sent'); return; }
+  if (!demo) {
+    const key = $('cloudKey').value.trim();
+    if (!key) { $('cloudInfo').textContent = 'Paste your Cloud Vision API key and press Save key.'; return; }
+    if (!window.confirm('Send this picture to Google Cloud Vision to find a landmark?\n\nIt is one 640 px picture with faces and number plates pixelated. It leaves your phone and uses your Google project\'s quota and billing.')) return;
+    if (!state.cloud || state.cloud.name !== 'google-cloud-vision' || state.cloudKey !== key) { state.cloud = createVisionLookup({ apiKey: key }); state.cloudKey = key; }
+  } else if (!state.cloud || state.cloud.name !== 'synthetic-lookup') state.cloud = createSyntheticLookup();
+  state.cloudBusy = true;
+  for (const id of ['cloudGo', 'cloudDemo']) $(id).disabled = true;
+  $('cloudInfo').textContent = demo ? 'Demo look-up…' : 'Sending one picture to Google Cloud Vision…';
+  try {
+    const found = await state.cloud.lookup(demo ? '' : await pictureBase64());
+    state.cloudResults = found.map((r, i) => toCloudPlace(r, state.fix, i + 1));
+    $('cloudInfo').textContent = found.length ? `${found.length} possible landmark${found.length === 1 ? '' : 's'} · look-up ${state.cloud.calls} of ${MAX_CALLS_PER_SESSION} this page load${demo ? '' : '. Sent: one picture.'}` : 'No landmark recognised in this picture.';
+  } catch (e) {
+    $('cloudInfo').textContent = `Look-up failed: ${e?.message ?? e}`;
+  } finally {
+    state.cloudBusy = false;
+    for (const id of ['cloudGo', 'cloudDemo']) $(id).disabled = false;
+    updateSide();
+  }
+}
+$('cloudGo').addEventListener('click', () => cloudLookup(false));
+$('cloudDemo').addEventListener('click', () => cloudLookup(true));
+
+function renderCloud() {
+  $('cloudList').replaceChildren(...state.cloudResults.map((p) => {
+    const row = document.createElement('div');
+    row.style.cssText = 'margin:6px 0;padding:6px 0;border-top:1px solid var(--line)';
+    const t = document.createElement('div');
+    t.textContent = `${p.name}  ${Math.round(p.confidence * 100)}%`; t.style.fontWeight = '600';
+    const d = document.createElement('div');
+    d.style.cssText = 'font-size:12px;color:var(--muted)';
+    d.textContent = p.lat === undefined ? 'no position given' : `${p.distance_m !== undefined ? `${p.distance_m} m · bearing ${p.bearing_deg}° · ` : ''}${p.lat.toFixed(4)}, ${p.lon.toFixed(4)}`;
+    row.append(t, d);
+    if (p.lat !== undefined) {
+      const use = document.createElement('button');
+      use.textContent = 'Use as the place'; use.style.cssText = 'min-height:36px;margin-right:8px';
+      use.addEventListener('click', () => { state.cloudPlace = { ...p, at: performance.now() }; setStatus(`Place set to ${p.name} for 60 s`); updateSide(); });
+      const pin = document.createElement('button');
+      const pinned = state.pins.list().some((q) => q.place_id === p.id);
+      pin.textContent = pinned ? 'Pinned' : 'Drop pin'; pin.disabled = pinned; pin.style.cssText = 'min-height:36px;margin-right:8px';
+      pin.addEventListener('click', () => { state.pins.add(p); updateSide(); });
+      const map = document.createElement('a');
+      map.href = mapLink(p); map.target = '_blank'; map.rel = 'noopener noreferrer'; map.textContent = 'Open map';
+      row.append(use, pin, map);
+    }
+    return row;
+  }));
+}
 
 /* ---------- export ---------- */
 $('copy').addEventListener('click', async () => {

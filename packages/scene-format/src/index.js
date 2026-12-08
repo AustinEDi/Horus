@@ -9,7 +9,7 @@ export const POSTURES = ['standing', 'sitting', 'lying', 'unknown'];
 export const AGE_BANDS = ['child', 'teen', 'adult', 'older_adult'];
 export const PRESENTATIONS = ['feminine', 'masculine', 'unclear'];
 export const SIGN_KINDS = ['stop', 'speed_limit', 'prohibition', 'warning', 'direction', 'info', 'number', 'text'];
-export const PLACE_SOURCES = ['wikipedia', 'osm', 'wikipedia+osm'];
+export const PLACE_SOURCES = ['wikipedia', 'osm', 'wikipedia+osm', 'cloud'];
 export const CATEGORIES = ['person', 'animal', 'vehicle', 'street', 'object'];
 
 export function buildSceneFrame({

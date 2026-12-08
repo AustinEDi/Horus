@@ -12,7 +12,7 @@ No build step. Static ES modules. Everything runs in the browser, on the device.
 - No face recognition and no identities. People get anonymous ids.
 - Camera recordings and saved scenes are git-ignored.
 
-## Status: step 8 of 8 (complete)
+## Status: 8 steps plus the optional cloud landmark look-up
 - Large camera view with status chips and tabs on each box (white boxes, tab at the top-left).
 - Front and rear camera with a flip button, or load a video file.
 - Day, dusk or night from the picture, with hysteresis and a clock check.
@@ -40,6 +40,7 @@ Camera access needs https or localhost.
 ## Layout
 - `packages/scene-format`: `scene-frame/1` builder and validator.
 - `packages/vision`: camera helpers, day/night estimator, inset geometry.
+- `packages/landmarks`: optional cloud landmark look-up (Google Cloud Vision, your own API key). Off by default; each press asks first and sends one 640 px picture with faces and plates pixelated; at most 20 per page load; the key stays in this browser.
 - `packages/describe`: SmolVLM-256M (Apache-2.0) through Transformers.js 3.5.2, loaded only when you press Describe, plus the prompt and text tidying.
 - `packages/eval` and `tools/eval.mjs`: score boxes, distances and sign text against your corrected labels. Guide: `docs/EVALUATION_AND_FINETUNING.md`.
 - `packages/dataset`: face and plate redaction, template captions, scene memory, COCO, YOLO and zip export.
@@ -57,7 +58,8 @@ Camera access needs https or localhost.
 5. Places and pins (done)
 6. Scene memory and dataset export (done)
 7. On-device "Describe" model (done)
-8. Evaluation and a fine-tuning guide (this step)
+8. Evaluation and a fine-tuning guide (done)
+9. Optional cloud landmark look-up (this step)
 
 ## Licence
 MIT
